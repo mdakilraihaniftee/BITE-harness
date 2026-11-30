@@ -8,6 +8,7 @@ import os
 import platform
 import subprocess
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError, as_completed
 from pathlib import Path
 from typing import Any
@@ -297,8 +298,9 @@ class MultiAgentOrchestrator:
         agents = {worker_id: worker.agent for worker_id, worker in self.workers.items()}
         if self.config["coordinator"]["tool_access"]:
             agents["coordinator"] = coordinator_agent
+        overrides = settings.get("pool_overrides", {})
         capacities = pools_for(agents.values(), service_capacity=settings["service_capacity"],
-                               capacities=settings["capacities"])
+                               capacities=settings["capacities"], overrides=overrides)
 
         def sink(event_type: str, record: dict[str, Any]) -> None:
             status = record["status"]
@@ -321,44 +323,52 @@ class MultiAgentOrchestrator:
             capacities=capacities,
             budget=BudgetAdapter(self.budget), run_id=self.run_id, event_sink=sink,
             task_timeout=settings["task_timeout_seconds"],
+            duration_feedback=settings.get("duration_feedback", False),
             # E5 keeps one worker slot and one unit of every shared pool for necessary work.
             speculative_limits={p: max(1, c - 1) for p, c in capacities.items()} if selective else None,
             necessary_slot_reserve=1 if selective and settings["workers"] > 1 else 0,
         )
         for agent_id, agent in agents.items():
-            agent.tool_scheduler = ToolScheduling(self.scheduler, agent_id)
+            agent.tool_scheduler = ToolScheduling(self.scheduler, agent_id, overrides=overrides)
         if planned:
             self._start_planning(settings["policy"], agents)
         self.events.emit(
             "orchestrator", "SCHEDULER_CONFIGURED",
-            {"policy": self.scheduler.policy, "workers": self.scheduler.workers, "capacities": capacities},
+            {"policy": self.scheduler.policy, "workers": self.scheduler.workers, "capacities": capacities,
+             "duration_feedback": self.scheduler.duration_feedback},
             summary=f"Tool calls run through the PARSEC-VL scheduler ({self.scheduler.policy}, "
                     f"{self.scheduler.workers} worker slot(s)).",
         )
 
     def _start_planning(self, policy: str, agents: dict[str, Any]) -> None:
         """E3-E5: declared action plans for every tool-using agent; one shared planning process pool."""
-        from ..parsec_vl.controller import PlanningConfig
+        from ..parsec_vl.controller import PlanningConfig, planning_costs
         from ..parsec_vl.harness import PlanController, attach_plan_mode
         from ..parsec_vl.montecarlo import PROBE_PRIORS, OutcomeModel, PlanEvaluator
 
-        planning = dict(self.config["execution"]["planning"])
+        settings = self.config["execution"]
+        planning = dict(settings["planning"])
         path = planning.pop("outcome_model", None)
         schema = planning.pop("plan_schema", "current")
         model = OutcomeModel.load(path) if path else PROBE_PRIORS
         config = PlanningConfig.for_mode(policy, **planning)
+        capacity = config.planning_processes
+        if config.bounded_planning or config.planning_gate == "measured":
+            available = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+            capacity = min(capacity, available)
+        costs = planning_costs(config) if config.planning_gate == "measured" else None
         startup, warning = 0.0, None
         if config.plan_selection or config.speculation == "S2":
             def started(seconds: float) -> None:
                 self.events.emit("orchestrator", "PLANNING_POOL_STARTED",
-                                 {"processes": config.planning_processes, "startup_seconds": round(seconds, 4),
+                                 {"processes": capacity, "startup_seconds": round(seconds, 4),
                                   "pool_mode": config.planning_pool},
-                                 summary=f"Started {config.planning_processes} planning processes ({seconds:.2f} s).")
+                                 summary=f"Initialized a pool with up to {capacity} planning processes ({seconds:.2f} s).")
             if config.planning_pool == "shared":
-                self.planning_pool = PlanEvaluator.shared(config.planning_processes)
+                self.planning_pool = PlanEvaluator.shared(capacity)
                 self.planning_pool.on_start = started
             else:
-                self.planning_pool = PlanEvaluator(processes=config.planning_processes, on_start=started)
+                self.planning_pool = PlanEvaluator(processes=capacity, on_start=started)
             if config.planning_pool == "eager":
                 try:
                     startup = self.planning_pool.start()
@@ -368,11 +378,15 @@ class MultiAgentOrchestrator:
                     self.planning_pool = PlanEvaluator(processes=0)
         for agent_id, agent in agents.items():
             attach_plan_mode(agent, PlanController(self.scheduler, agent_id, config, evaluator=self.planning_pool,
-                                                   model=model, budget=self.budget, run_id=self.run_id), schema=schema)
+                                                   model=model, budget=self.budget, run_id=self.run_id, costs=costs,
+                                                   overrides=settings["scheduler"].get("pool_overrides")), schema=schema)
         self.events.emit("orchestrator", "PLANNING_CONFIGURED", {
             "mode": policy, "speculation": config.speculation, "decision_protocol": "declared_multi_action_plan",
-            "planning_processes": config.planning_processes if self.planning_pool else 0,
+            "planning_processes": self.planning_pool.processes if self.planning_pool else 0,
+            "requested_planning_processes": config.planning_processes,
             "pool_mode": config.planning_pool, "planning_gate": config.planning_gate,
+            "adaptive_rollouts": config.adaptive_rollouts, "bounded_planning": config.bounded_planning,
+            "calibrated_speculation": config.calibrated_speculation, "plan_guidance": config.plan_guidance,
             "pool_startup_seconds": round(startup, 4), "outcome_model": model.to_dict(), "warning": warning},
             summary=f"Workers may submit declared action plans ({policy.upper()}, speculation {config.speculation}).")
 
@@ -863,6 +877,8 @@ class MultiAgentOrchestrator:
         self, original_task: str, original_input: list[dict[str, Any]]
     ) -> dict[str, Any]:
         results: list[WorkerResult] = []
+        run_began = time.monotonic()
+        answer_ready = None
         final: dict[str, Any] = {"final_answer": None, "final_status": "FAILED"}
         failure: str | None = None
         try:
@@ -948,11 +964,12 @@ class MultiAgentOrchestrator:
                     summary="Final answer from coordinator synthesis.",
                 )
                 self.coordinator.record_final(final)
+                answer_ready = time.monotonic() - run_began
                 self._transition(RunStatus.COMPLETED)
                 self.events.emit(
                     "orchestrator",
                     "RUN_COMPLETED",
-                    {"final_answer": final.get("final_answer")},
+                    {"final_answer": final.get("final_answer"), "answer_ready_seconds": answer_ready},
                     summary="Investigation completed and the final answer was persisted.",
                 )
         except Exception as exc:  # noqa: BLE001 - persist every orchestration failure
@@ -991,13 +1008,25 @@ class MultiAgentOrchestrator:
                          for aid, w in self.workers.items() if getattr(w.agent, "plan_controller", None) is not None}
                 if plans:
                     final["planning"] = plans
+            residual = None
             if self.planning_pool is not None:
                 final.setdefault("planning_pool", {
                     "mode": self.config["execution"]["planning"]["planning_pool"],
                     "started": self.planning_pool.starts > 0 or self.planning_pool.started,
                     "startup_seconds": round(self.planning_pool.startup_seconds, 4)})
                 if self.config["execution"]["planning"]["planning_pool"] != "shared":
-                    self.planning_pool.shutdown()
+                    residual = self.planning_pool.shutdown()
+                else:
+                    residual = self.planning_pool.drain_residual()
+            performance = {
+                "answer_ready_seconds": answer_ready,
+                "resource_drained_seconds": time.monotonic() - run_began,
+                "event_logging": self.events.activity(),
+                "planning_residual": residual,
+            }
+            final["performance"] = performance
+            self.events.emit("orchestrator", "RUN_RESOURCES_DRAINED", performance,
+                             summary="Tracked tool and planning work has drained.")
             final["worker_results"] = [
                 {
                     key: value

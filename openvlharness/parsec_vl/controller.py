@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import copy
 import itertools
+import math
 import queue
 import threading
 import time
@@ -45,12 +46,15 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .dag import Task, TaskStatus
-from .montecarlo import OutcomeModel, PlanEvaluator, finalize_spec
+from .montecarlo import AdaptiveRollouts, OutcomeModel, PlanEvaluator, PlanningCosts, finalize_spec
 from .plans import ActionPlan, Branch, PlanAction
 from .scheduler import Scheduler
 
 SPECULATION_MODES = ("S0", "S1", "S2")
 EXECUTION_MODES = {"e3": "S0", "e4": "S1", "e5": "S2"}
+OPTIMIZED_PLANNING = {"planning_gate": "measured", "bounded_planning": True, "adaptive_rollouts": True,
+                      "calibrated_speculation": True}
+FURTHER_PLANNING = {**OPTIMIZED_PLANNING, "dependency_ready": True, "structural_fast_paths": True}
 _task_ids = itertools.count(1)
 
 
@@ -83,6 +87,13 @@ class PlanningConfig:
     pool_overhead_s: float = 0.12         # fixed pool cost per evaluation (submission, IPC, stragglers)
     pool_startup_s: float = 0.25          # cold start of a 4-process spawn pool
     min_stakes_s: float = 0.05            # below this closed-form score spread, simulation is not worth it
+    adaptive_rollouts: bool = False
+    bounded_planning: bool = False
+    calibrated_speculation: bool = False
+    plan_guidance: bool = False
+    dependency_ready: bool = False
+    structural_fast_paths: bool = False
+    speculation_uncertainty: float = 0.0
 
     @classmethod
     def for_mode(cls, mode: str, **overrides: Any) -> "PlanningConfig":
@@ -109,14 +120,26 @@ class PlanningConfig:
             raise ValueError("planning_processes must be >= 0 (0 = in-process sequential evaluation)")
         if self.planning_time_budget <= 0:
             raise ValueError("planning_time_budget must be positive")
-        if self.planning_gate not in ("auto", "off"):
-            raise ValueError("planning_gate must be auto or off")
+        for name in ("rollout_cost_s", "pool_overhead_s", "pool_startup_s", "min_stakes_s", "latency_weight", "cost_weight"):
+            value = getattr(self, name)
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be a finite nonnegative number")
+        if self.rollout_cost_s == 0:
+            raise ValueError("rollout_cost_s must be positive")
+        if self.planning_gate not in ("auto", "off", "measured"):
+            raise ValueError("planning_gate must be auto, measured or off")
         if self.planning_pool not in ("eager", "lazy", "shared"):
             raise ValueError("planning_pool must be eager, lazy, or shared")
+        for name in ("adaptive_rollouts", "bounded_planning", "calibrated_speculation", "plan_guidance",
+                     "dependency_ready", "structural_fast_paths"):
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f"{name} must be boolean")
+        if type(self.speculation_uncertainty) not in (int, float) or not 0 <= self.speculation_uncertainty <= 1:
+            raise ValueError("speculation_uncertainty must be in [0, 1]")
 
 
 def choose_planning_backend(candidates: list[tuple[dict, tuple[int, ...]]], config: "PlanningConfig",
-                        pool: "PlanEvaluator | None") -> tuple[str, dict[str, Any]]:
+                        pool: "PlanEvaluator | None", costs: PlanningCosts | None = None) -> tuple[str, dict[str, Any]]:
     """Decide whether simulation can pay for itself: heuristic | sequential | parallel.
 
     stakes = spread of closed-form scores across candidates (an upper estimate of
@@ -128,6 +151,8 @@ def choose_planning_backend(candidates: list[tuple[dict, tuple[int, ...]]], conf
 
     c = config
     scores = [c.latency_weight * t + c.cost_weight * k for t, k in (heuristic_estimate(sp, o) for sp, o in candidates)]
+    if c.planning_gate == "measured":
+        return _measured_gate(candidates, scores, c, pool, costs or planning_costs(c))
     stakes = max(scores) - min(scores) if scores else 0.0
     work = len(candidates) * c.rollouts * c.rollout_cost_s
     sequential = min(work, c.planning_time_budget)
@@ -146,6 +171,57 @@ def choose_planning_backend(candidates: list[tuple[dict, tuple[int, ...]]], conf
     if cost > stakes:
         return "heuristic", {**terms, "reason": "predicted planning time exceeds the potential gain"}
     return backend, {**terms, "reason": f"{backend} simulation predicted cheaper than the potential gain"}
+
+
+def planning_costs(config: PlanningConfig) -> PlanningCosts:
+    return PlanningCosts(config.rollout_cost_s, 0.0005, 0.006, config.pool_startup_s)
+
+
+def _measured_gate(candidates, scores, config, pool, costs):
+    warm = bool(pool and pool.started)
+    busy = bool(pool and getattr(pool, "busy", False))
+    capacity = pool.processes if pool is not None else 0
+    work = len(candidates) * config.rollouts
+    # Empirical/lognormal durations and uncertain branch outcomes make the score a heuristic.
+    uncertain = any(a["duration"][0] != "fixed" or 0 < a["p_ok"] < 1
+                    for spec, _ in candidates for a in spec["actions"].values())
+    sequential, parallel = costs.predict(work, capacity, warm=warm, busy=busy)
+    terms = {"candidates": len(candidates), "estimated_rollout_work": work, "pool_warm": warm, "pool_busy": busy,
+             "process_capacity": capacity, "predicted_sequential_s": sequential, "predicted_parallel_s": parallel,
+             "time_budget_s": config.planning_time_budget, "uncertain_inputs": uncertain, "heuristic_scores": scores}
+
+    def decision(backend, reason):
+        return backend, {**terms, "reason": reason}
+
+    if len(candidates) < 2:
+        return decision("heuristic", "fewer than two candidates")
+    if all(candidate == candidates[0] for candidate in candidates[1:]):
+        return decision("heuristic", "equivalent candidates")
+    if not uncertain and all(len(spec["branches"]) == 1 and spec["budget"] is None
+                             and all(a["p_ok"] == 1 for a in spec["actions"].values())
+                             and spec["workers"] >= 1 and
+                             all(previous in spec["actions"][next_action]["deps"]
+                                 for previous, next_action in zip(spec["branches"][0]["actions"],
+                                                                  spec["branches"][0]["actions"][1:]))
+                             for spec, _ in candidates):
+        return decision("heuristic", "deterministic serial work")
+    # Use a modest decision-cost allowance for near ties. The median model ignores contention
+    # and can rank very close alternatives incorrectly even when the nominal spread is small.
+    allowance = max(config.min_stakes_s, (max(scores) - min(scores)) / max(config.latency_weight, 1e-9))
+    backend, predicted = "sequential", sequential
+    if parallel is not None and not busy and parallel < sequential:
+        backend, predicted = "parallel", parallel
+    ceiling = min(allowance, config.planning_time_budget)
+    if predicted > ceiling:
+        if config.adaptive_rollouts:
+            pilot, pilot_parallel = costs.predict(len(candidates) * min(64, config.rollouts), capacity,
+                                                  warm=warm, busy=busy)
+            if pilot <= ceiling:
+                return decision("sequential", "bounded pilot fits the decision allowance")
+            if pilot_parallel is not None and not busy and pilot_parallel <= ceiling:
+                return decision("parallel", "bounded pilot fits the decision allowance")
+        return decision("heuristic", "predicted planning cost exceeds the decision allowance")
+    return decision(backend, "lowest predicted evaluation cost within the decision allowance")
 
 
 # ---- runtimes ----------------------------------------------------------------------------------
@@ -224,12 +300,14 @@ class _Run:
     skipped: dict[str, str] = field(default_factory=dict)
     outcome: bool | None = None
     speculated: bool = False              # started as speculation (results adopted, not requested)
+    ready: dict[str, Any] = field(default_factory=dict)
+    next_action: int | None = None
 
 
 class PlanExecutor:
     def __init__(self, scheduler: Scheduler, runtime, config: PlanningConfig, *, agent_id: str,
                  emit: Callable[[str, dict], Any] | None = None, evaluator: PlanEvaluator | None = None,
-                 model: OutcomeModel | None = None, budget=None) -> None:
+                 model: OutcomeModel | None = None, budget=None, costs: PlanningCosts | None = None) -> None:
         self.scheduler = scheduler
         self.runtime = runtime
         self.config = config
@@ -238,6 +316,7 @@ class PlanExecutor:
         self.evaluator = evaluator
         self.model = model or getattr(runtime, "model", None) or OutcomeModel()
         self.budget = budget  # BudgetManager (shared ledger), read-only here: headroom checks
+        self.costs = (costs or planning_costs(config)) if config.planning_gate == "measured" else None
         self._events: queue.Queue = queue.Queue()
 
     def emit(self, event_type: str, payload: dict) -> None:
@@ -254,8 +333,12 @@ class PlanExecutor:
             spec_branches.append({"actions": [a.action_id for a in branch.actions], "goal": branch.goal})
         capacities = dict(self.scheduler.pools.capacities)
         remaining = self._remaining_budget()
+        limits = {}
+        if self.config.calibrated_speculation:
+            limits = {"speculative_limits": self.scheduler.speculative_limits,
+                      "necessary_slot_reserve": self.scheduler.necessary_slot_reserve}
         return finalize_spec({"actions": actions, "workers": workers or self.scheduler.workers, "budget": remaining,
-                              "capacities": capacities, "branches": spec_branches})
+                              "capacities": capacities, "branches": spec_branches, **limits})
 
     def _remaining_budget(self) -> int | None:
         if self.budget is None:
@@ -266,45 +349,61 @@ class PlanExecutor:
         return self.config.latency_weight * estimate.latency_mean + self.config.cost_weight * estimate.cost_mean
 
     def _gate(self, candidates: list[tuple[dict, tuple[int, ...]]]) -> tuple[str, dict[str, Any]]:
-        return choose_planning_backend(candidates, self.config, self.evaluator)
+        return choose_planning_backend(candidates, self.config, self.evaluator, self.costs)
 
     def _evaluate(self, label: str, candidates: list[tuple[dict, tuple[int, ...]]], plan: ActionPlan) -> list | None:
         if not candidates or (self.evaluator is None and self.config.planning_gate == "off"):
             return None
         evaluator = self.evaluator
         gate: dict[str, Any] = {"backend": "parallel" if evaluator is not None and evaluator.processes else "sequential"}
-        if self.config.planning_gate == "auto":
+        began = time.perf_counter()
+        trace = {"plan_id": plan.plan_id, "purpose": label,
+                 "decision_id": f"{plan.plan_id}:{label}:{next(self._decision_ids)}"}
+        if self.config.planning_gate in ("auto", "measured"):
             backend, terms = self._gate(candidates)
             gate = {"backend": backend, **terms}
-            self._planning.setdefault("gate", []).append({"purpose": label, **gate})
+            self._planning.setdefault("gate", []).append({**trace, **gate})
             if backend == "heuristic":
                 self._planning["skipped"] = self._planning.get("skipped", 0) + 1
-                self.emit("PLAN_EVALUATION_SKIPPED", {"plan_id": plan.plan_id, "purpose": label, **gate})
+                self.emit("PLAN_EVALUATION_SKIPPED", {**trace, **gate, "wall_seconds": time.perf_counter() - began,
+                                                      "rollouts_completed": 0, "stop_reason": "gate"})
                 return None
             if backend == "sequential":
-                evaluator = PlanEvaluator(processes=0, batch_size=getattr(self.evaluator, "batch_size", 250))
+                evaluator = self.costs.sequential if self.costs else PlanEvaluator(
+                    processes=0, batch_size=64 if self.config.bounded_planning else getattr(self.evaluator, "batch_size", 250))
         if evaluator is None:
             return None
-        self.emit("PLAN_EVALUATION_STARTED", {"plan_id": plan.plan_id, "purpose": label, "candidates": len(candidates),
+        self.emit("PLAN_EVALUATION_STARTED", {**trace, "candidates": len(candidates),
                                               "rollouts": self.config.rollouts, "processes": evaluator.processes,
                                               "time_budget_s": self.config.planning_time_budget,
                                               "outcome_model": self.model.source, "gate": gate})
         try:
+            adaptive = AdaptiveRollouts(weights=(self.config.latency_weight, self.config.cost_weight)) \
+                if self.config.adaptive_rollouts else None
             result = evaluator.evaluate(candidates, self.config.rollouts, self.config.random_seed,
-                                        self.config.planning_time_budget)
+                                        self.config.planning_time_budget,
+                                        bounded=self.config.bounded_planning or self.costs is not None,
+                                        adaptive=adaptive)
         except Exception as exc:  # noqa: BLE001 - a planning failure falls back, never stops execution
-            self.emit("PLAN_EVALUATION_COMPLETED", {"plan_id": plan.plan_id, "purpose": label, "complete": False,
+            self.emit("PLAN_EVALUATION_COMPLETED", {**trace, "complete": False,
                                                     "error": f"{type(exc).__name__}: {exc}", "fallback": True})
             return None
+        if self.costs is not None:
+            self.costs.observe(result, cold=not gate.get("pool_warm"))
         self._planning["wall_seconds"] += result.wall_seconds
         self._planning["cpu_seconds"] += result.cpu_seconds
         self._planning["evaluations"] += 1
         self.emit("PLAN_EVALUATION_COMPLETED", {
-            "plan_id": plan.plan_id, "purpose": label, "complete": result.complete, "wall_seconds": result.wall_seconds,
+            **trace, "complete": result.complete, "wall_seconds": result.wall_seconds,
             "cpu_seconds": result.cpu_seconds, "processes": result.processes, "batches": result.batches,
             "batches_done": result.batches_done, "outcome_model": self.model.source,
-            "estimates": [e.to_dict() for e in result.estimates]})
-        if not result.estimates or min(e.rollouts for e in result.estimates) == 0:
+            "rollouts_completed": min((e.rollouts for e in result.estimates), default=0),
+            "rollout_seed": self.config.random_seed, "first_rollout_id": 0, "stop_reason": result.stop_reason,
+            "cancelled_batches": result.cancelled_batches, "residual_batches": result.residual_batches,
+            "deadline_overrun_s": max(0.0, result.wall_seconds - self.config.planning_time_budget),
+            "timing": result.timing, "estimates": [e.to_dict() for e in result.estimates if e.rollouts]})
+        minimum = min(adaptive.minimum, self.config.rollouts) if adaptive else 1
+        if not result.estimates or min(e.rollouts for e in result.estimates) < minimum:
             return None  # over the planning time budget with no usable estimate: fall back
         return result.estimates
 
@@ -349,9 +448,45 @@ class PlanExecutor:
         # S2: expected benefit vs cost, with headroom for necessary work in the shared budget.
         remaining = self._remaining_budget()
         necessary_cost = len(plan.primary.actions)
-        options: list[tuple[int, ...]] = [()] + [(i,) for i in eligible]
-        estimates = self._evaluate("speculation", [(self._spec(plan.branches), o) for o in options], plan)
         terms: dict[str, Any] = {}
+        if self.config.calibrated_speculation:
+            primary_pools = {self.runtime.pool(action) for action in plan.primary.actions}
+            for i in eligible:
+                branch = plan.branches[i]
+                roots = {self.runtime.pool(a) for a in branch.actions if not a.depends_on}
+                reason = None
+                if remaining is not None and remaining - len(branch.actions) < necessary_cost:
+                    reason = "budget headroom"
+                elif any(self.scheduler.pools.capacities[p] == 1 for p in primary_pools & roots):
+                    reason = "capacity-one primary service"
+                if reason:
+                    terms[branch.name] = {"rejected": reason, "incremental_model_s": 0.0}
+        if self.config.speculation_uncertainty:
+            q = 1 - math.prod(self.model.success(a.tool) for a in plan.primary.actions)
+            q_low = max(0.0, q - self.config.speculation_uncertainty)
+            primary_seconds = sum(self.model.median(a.tool) for a in plan.primary.actions)
+            for i in eligible:
+                branch = plan.branches[i]
+                if branch.name in terms:
+                    continue
+                hidden = min(primary_seconds, sum(self.model.median(a.tool) for a in branch.actions))
+                lower_utility = (q_low * hidden * self.config.latency_weight -
+                                 (1 - q_low) * len(branch.actions) * self.config.cost_weight)
+                if lower_utility <= 0:
+                    terms[branch.name] = {
+                        "rejected": "sensitive to fallback probability", "q": q, "q_low": q_low,
+                        "utility_screen": lower_utility, "incremental_model_s": 0.0,
+                    }
+        if terms:
+            eligible = [i for i in eligible if plan.branches[i].name not in terms]
+            if not eligible:
+                self._decision["speculation"] = {"policy": "S2", "method": "constraints", "chosen": [],
+                                                 "terms": terms, "remaining_budget": remaining,
+                                                 "calibrated": self.config.calibrated_speculation}
+                return []
+        options: list[tuple[int, ...]] = [()] + [(i,) for i in eligible]
+        spec = self._spec(plan.branches)
+        estimates = self._evaluate("speculation", [(spec, o) for o in options], plan)
         chosen: list[int] = []
         if estimates is not None:
             base = estimates[0]
@@ -393,28 +528,56 @@ class PlanExecutor:
                 continue
             kept.append(i)
             spend += extra
+        if self.config.calibrated_speculation:
+            for branch_terms in terms.values():
+                branch_terms["incremental_model_s"] = 0.0
         self._decision["speculation"] = {"policy": "S2", "method": method, "chosen": [plan.branches[i].name for i in kept],
-                                         "terms": terms, "remaining_budget": remaining}
+                                         "terms": terms, "remaining_budget": remaining,
+                                         "calibrated": self.config.calibrated_speculation}
         return kept
 
     # ---- execution ---------------------------------------------------------------------------
     def execute(self, plan: ActionPlan) -> dict[str, Any]:
         began = time.perf_counter()
         self._planning = {"wall_seconds": 0.0, "cpu_seconds": 0.0, "evaluations": 0}
+        self._decision_ids = itertools.count()
         self._decision: dict[str, Any] = {}
         self._spec_spent = 0
         self._replans = 0
         self._records: list[dict[str, Any]] = []
         self._cancel_requested: set[str] = set()
+        original_primary = plan.primary
+        order = _topological(original_primary)
+        by_id = {a.action_id: a for a in plan.primary.actions}
+        serial = all(before in by_id[after].depends_on for before, after in zip(order, order[1:]))
+        structure = ("conditional" if plan.alternatives else "single_action" if len(order) == 1 else
+                     "serial_chain" if serial else "parallel_dag")
+        fast = self.config.structural_fast_paths and structure in ("single_action", "serial_chain")
+        if fast:
+            self._decision["speculation"] = {"policy": self.config.speculation, "chosen": [], "eligible": 0}
         self.emit("PLAN_CANDIDATES_GENERATED", {"plan": plan.to_dict(), "mode": self.config.mode})
-        plan = self._select_leader(plan)
-        speculate = self._choose_speculation(plan)
+        if fast:
+            speculate = []
+        else:
+            plan = self._select_leader(plan)
+            speculate = self._choose_speculation(plan)
+        self._decision["execution"] = {
+            "plan_structure": structure, "selected_execution_path": f"{structure}_fast" if fast else structure,
+            "candidate_count": len(self._decision.get("selection", {}).get("scores", {})),
+            "evaluation_skipped": fast, "skip_reason": "one mandatory execution order" if fast else None,
+            "setup_seconds": time.perf_counter() - began,
+        }
         self.emit("PLAN_SELECTED", {"plan_id": plan.plan_id, "lead_branch": plan.primary.branch_id,
                                     "decision": self._decision, "mode": self.config.mode,
                                     "planning_wall_s": round(self._planning["wall_seconds"], 6)})
-        runs = [_Run(b, i, self.runtime.context(isolated=i > 0), _topological(b)) for i, b in enumerate(plan.branches)]
+        runs = [_Run(b, i, self.runtime.context(isolated=i > 0), order if b is original_primary else _topological(b))
+                for i, b in enumerate(plan.branches)]
+        if fast:
+            runs[0].next_action = 0
         self._runs = runs
         self._plan = plan
+        self._early_release = (self.config.dependency_ready and not plan.alternatives and
+                               self.scheduler.policy != "e0" and self.scheduler.workers > 1)
         necessary = [0]
         runs[0].role = "necessary"
         for i in speculate:
@@ -508,21 +671,35 @@ class PlanExecutor:
     def _submit_ready(self, run: _Run) -> None:
         tasks = []
         speculative = run.role == "speculative"
-        for aid in run.order:
+        can_release = self._early_release and run.ready and self._budget_allows_reordering(run)
+        order = run.order if run.next_action is None else run.order[run.next_action:run.next_action + 1]
+        for aid in order:
             if aid in run.tasks or aid in run.skipped or aid in run.ctx.results:
                 continue
             action = _action(run.branch, aid)
+            early = False
+            binding_ctx = run.ctx
             if not all(d in run.ctx.results for d in action.depends_on):
-                continue
+                if not can_release:
+                    continue
+                preview = getattr(self.runtime, "dependency_context", None)
+                binding_ctx = preview(run, action) if preview else None
+                if binding_ctx is None:
+                    continue
+                early = True
             if speculative and self._spec_spent >= self.config.speculative_budget_limit:
                 continue  # speculative budget limit reached: stays unsubmitted
             call_id = f"{self._plan.plan_id}.{run.branch.name}.{aid}"
-            args = self.runtime.bind(action, run.ctx)
+            args = self.runtime.bind(action, binding_ctx)
             if isinstance(args, str):
+                if early:  # keep the ordered failure and telemetry path
+                    continue
                 self._skip(run, aid, args)
                 continue
             prepared = self.runtime.prepare(action, args, run.ctx, call_id)
             if not isinstance(prepared, dict) or prepared.get("failure") is not None:
+                if early:
+                    continue
                 result = prepared["failure"] if isinstance(prepared, dict) else self.runtime.failed(action, "prepare failed")
                 run.ctx.results[aid] = result
                 run.committed.append(aid)
@@ -532,19 +709,28 @@ class PlanExecutor:
             task_id = f"{self.agent_id}.{run.branch.name}.{aid}.t{next(_task_ids):05d}"
             meta: dict[str, Any] = {"plan_id": self._plan.plan_id, "branch_id": run.branch.branch_id,
                                     "action_id": aid, "logical_request_id": call_id, "speculative": speculative,
+                                    "published_prerequisite_tasks": [run.tasks[d] for d in action.depends_on
+                                                                     if d in run.tasks],
                                     "on_finish": lambda task, q=self._events: q.put(task.task_id)}
+            if self.config.dependency_ready and action.depends_on:
+                meta["dependency_release_kind"] = "validated_coordinates" if early else "ordered_observation"
+                meta["dependency_released_at"] = time.monotonic()
             if speculative:
                 meta["on_start"] = lambda task, rb=run.branch: self.emit(
                     "SPECULATIVE_TASK_STARTED", {"plan_id": self._plan.plan_id, "branch_id": rb.branch_id, "task_id": task.task_id})
                 self._spec_spent += 1
             announce = getattr(self.runtime, "on_submit", None)
-            if callable(announce) and not speculative:
+            if early:
+                prepared["early_metadata"] = meta
+            elif callable(announce) and not speculative:
                 announce(action, prepared, meta)
             tasks.append(Task(task_id=task_id, operation=action.tool,
                               body=lambda inputs, a=action, p=prepared, c=run.ctx: self.runtime.backend(a, p, c),
                               agent_id=self.agent_id, arguments=dict(action.arguments), resource_type=self.runtime.pool(action),
                               estimated_cost=self.runtime.estimate(action), metadata=meta))
             run.tasks[aid] = task_id
+            if run.next_action is not None:
+                run.next_action += 1
             if speculative:
                 self.emit("SPECULATIVE_TASK_ADMITTED", {"plan_id": self._plan.plan_id, "branch_id": run.branch.branch_id,
                                                         "task_id": task_id, "action_id": aid, "tool": action.tool,
@@ -552,6 +738,27 @@ class PlanExecutor:
         if tasks:
             self.scheduler.submit(tasks)
         self._resolve(run)
+
+    def _budget_allows_reordering(self, run: _Run) -> bool:
+        """Require sufficient shared budget even if every other actor claims its allowance."""
+        if self.budget is None:
+            return self.scheduler.budget is None
+        snapshot = self.budget.snapshot()
+        pending = sum(a not in run.tasks and a not in run.skipped and a not in run.ctx.results for a in run.order)
+        spent_or_reserved = sum(
+            not self.scheduler.task(t).terminal and self.scheduler.task(t).status in (TaskStatus.BLOCKED, TaskStatus.READY)
+            for t in run.tasks.values()
+        )
+        pending += spent_or_reserved
+        own = snapshot["actors"].get(self.agent_id, {}).get("tool_calls", {}).get("remaining")
+        if own is not None and own < pending:
+            return False
+        shared = snapshot["global"].get("tool_calls", {}).get("remaining")
+        if shared is None:
+            return True
+        others = [limits.get("tool_calls", {}).get("remaining") for actor, limits in snapshot["actors"].items()
+                  if actor != self.agent_id]
+        return all(value is not None for value in others) and shared >= pending + sum(others)
 
     def _on_finished(self, task_id: str) -> None:
         for run in self._runs:
@@ -573,6 +780,15 @@ class PlanExecutor:
                 self.emit("SPECULATIVE_TASK_COMPLETED", {"plan_id": self._plan.plan_id, "branch_id": run.branch.branch_id,
                                                          "task_id": task_id, "status": task.status.value})
             self._commit_ready(run)
+            if self._early_release and aid not in run.ctx.results and task.status is TaskStatus.COMPLETED:
+                preview = getattr(self.runtime, "dependency_preview", None)
+                ready = preview(_action(run.branch, aid), run.prepared[aid], task.result) if preview else None
+                if ready is not None:
+                    run.ready[aid] = ready
+                    self.emit("PLAN_DEPENDENCY_READY", {
+                        "plan_id": self._plan.plan_id, "action_id": aid, "task_id": task_id,
+                        "ready_at": time.monotonic(), "visibility": "plan_local", "kind": "coordinates",
+                    })
             self._submit_ready(run)
             return
 
@@ -591,7 +807,13 @@ class PlanExecutor:
                 result = self.runtime.commit(action, run.prepared[aid], payload, run.ctx,
                                              announce=None if run.ctx.isolated else self._announcer(run, aid))
             run.ctx.results[aid] = result
+            run.ready.pop(aid, None)
             run.committed.append(aid)
+            if self.config.dependency_ready:
+                self.emit("PLAN_OBSERVATION_COMMITTED", {
+                    "plan_id": self._plan.plan_id, "action_id": aid, "task_id": run.tasks.get(aid),
+                    "committed_at": time.monotonic(), "visibility": "branch_private" if run.ctx.isolated else "agent",
+                })
             self._after_commit(run, aid)
 
     def _announcer(self, run: _Run, aid: str):

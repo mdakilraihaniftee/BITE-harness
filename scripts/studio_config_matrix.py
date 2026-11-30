@@ -135,8 +135,12 @@ def validate_run(run_dir: Path, builder: ScriptedAgentBuilder, *, workers: int, 
     checks: dict[str, tuple[bool, str]] = {}
     for event in events:
         validate_event(event)
+    terminal = next((i for i, kind in enumerate(types) if kind in TERMINAL_EVENTS), None)
+    drained = [i for i, kind in enumerate(types) if kind == "RUN_RESOURCES_DRAINED"]
+    complete_trace = (types[-1] in TERMINAL_EVENTS if not drained else
+                      terminal is not None and drained == [len(events) - 1] and terminal < drained[0])
     checks["event_schema_and_order"] = (
-        [e["sequence"] for e in events] == list(range(len(events))) and types[-1] in TERMINAL_EVENTS,
+        [e["sequence"] for e in events] == list(range(len(events))) and complete_trace,
         f"{len(events)} events, last {types[-1]}",
     )
     checks["lifecycle"] = (state["status"] == "COMPLETED", state["status"])

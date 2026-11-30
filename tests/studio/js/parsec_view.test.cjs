@@ -33,7 +33,10 @@ test("parallel plan: independent actions overlap, dependents wait (recorded inte
   const critical = Parsec.criticalPath(plan, model.tasks);
   // Pixel conversion and first-use initialization can make full-image OCR
   // longer than the crop chain. The highlight must follow measured durations.
-  const duration = (action) => byAction[action].end - byAction[action].start;
+  const duration = (action) => {
+    const task = byAction[action];
+    return (task.backendFinish ?? task.end) - (task.backendStart ?? task.start);
+  };
   const chain = ["g", "z", "ocr_crop"];
   const expected = chain.reduce((sum, action) => sum + duration(action), 0) > duration("ocr_full") ? chain : ["ocr_full"];
   assert.deepEqual([...critical].map((id) => id.slice(id.lastIndexOf(":") + 1)), expected);
@@ -42,7 +45,10 @@ test("parallel plan: independent actions overlap, dependents wait (recorded inte
 test("critical path follows the longest measured path, including a slow independent action", () => {
   const model = Parsec.buildModel(runs.parallel);
   for (const [fullDuration, expected] of [[1, ["g", "z", "ocr_crop"]], [10, ["ocr_full"]]]) {
-    const tasks = model.tasks.map((task) => ({...task, start: 0, end: task.action === "ocr_full" ? fullDuration : 1}));
+    const tasks = model.tasks.map((task) => {
+      const length = task.action === "ocr_full" ? fullDuration : 1;
+      return {...task, start: 0, end: length, backendStart: 0, backendFinish: length};
+    });
     const critical = Parsec.criticalPath(model.plans[0], tasks);
     assert.deepEqual([...critical].map((id) => id.slice(id.lastIndexOf(":") + 1)), expected);
   }
@@ -78,11 +84,19 @@ test("speculation run: speculative branch flagged and adopted, budget consistent
 test("replay prefixes never show the future", () => {
   const events = runs.speculative;
   const adoptAt = events.findIndex((e) => e.event_type === "SPECULATIVE_RESULT_ADOPTED");
+  const drainAt = events.findIndex((e) => e.event_type === "RUN_RESOURCES_DRAINED");
   assert.ok(adoptAt > 0);
+  assert.ok(drainAt > adoptAt);
   const before = Parsec.buildModel(events.slice(0, adoptAt));
   assert.ok(before.tasks.every((t) => !t.adopted), "no adoption before the adoption event");
   for (let k = 1; k <= events.length; k++) {
     const model = Parsec.buildModel(events.slice(0, k));
+    if (k <= drainAt) {
+      assert.equal(model.performance, null);
+      assert.equal(model.drainAt, null);
+    } else {
+      assert.ok(model.performance.resource_drained_seconds >= model.performance.answer_ready_seconds);
+    }
     const seen = new Set(events.slice(0, k).map((e) => e.event_id));
     for (const t of model.tasks) {
       assert.ok(seen.has(t.eventId), "task from a visible event");
@@ -95,4 +109,19 @@ test("replay prefixes never show the future", () => {
     }
     for (const p of model.plans) assert.ok(seen.has(p.eventId));
   }
+});
+
+test("dependency-ready crop precedes the public observation without revealing it in replay", () => {
+  const events = runs.dependency_ready;
+  const cropStart = events.findIndex((event) => event.event_type === "SCHEDULER_TASK_STARTED"
+    && event.payload.metadata?.dependency_release_kind === "validated_coordinates");
+  assert.ok(cropStart >= 0);
+  const before = Parsec.buildModel(events.slice(0, cropStart + 1));
+  const grounding = before.tasks.find((task) => task.action === "g");
+  const crop = before.tasks.find((task) => task.action === "z");
+  assert.equal(grounding.observationCommit, null);
+  assert.equal(crop.evidenceEvent, null);
+  const after = Parsec.buildModel(events);
+  assert.ok(after.tasks.find((task) => task.action === "g").observationCommit !== null);
+  assert.ok(after.tasks.find((task) => task.action === "z").evidenceEvent !== null);
 });

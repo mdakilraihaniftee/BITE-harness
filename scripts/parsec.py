@@ -27,6 +27,7 @@ import statistics
 import sys
 import threading
 import time
+from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -372,8 +373,12 @@ def cmd_outcome_model(args) -> int:
     """Empirical per-tool durations and evidence rates from earlier recorded real runs only."""
     from collections import defaultdict
 
+    from openvlharness.parsec_vl.montecarlo import PROBE_PRIORS
     from openvlharness.parsec_vl.profiling import load_events, profile_run
 
+    strength = args.prior_strength
+    if strength < 0:
+        raise SystemExit("--prior-strength must be nonnegative")
     durations, ok, total, used = defaultdict(list), defaultdict(int), defaultdict(int), []
     for run_dir in sorted(p.parent for p in Path(args.runs_dir).glob("*/events.jsonl")):
         if run_dir.name in set(args.exclude or []):
@@ -389,17 +394,21 @@ def cmd_outcome_model(args) -> int:
                 continue
             p = e.get("payload") or {}
             tool = e.get("tool_name")
-            if isinstance(p.get("latency_seconds"), (int, float)):
-                durations[tool].append(round(float(p["latency_seconds"]), 4))
+            observed = p.get("latency_seconds")
+            if strength and (tool == "Execute_Action_Plan" or not isinstance(observed, (int, float)) or observed <= 0):
+                continue
+            if isinstance(observed, (int, float)):
+                durations[tool].append(round(float(observed), 4))
             data = p.get("canonical_result") or {}
             useful = bool(p.get("ok")) and (bool(data.get("boxes_normalized") or data.get("boxes")) if tool == "Visual_Grounding_Tool"
                                             else bool(str(data.get("text") or "").strip()) if tool == "OCR_Tool" else True)
             total[tool] += 1
             ok[tool] += useful
-    model = {"source": "empirical", "runs": used,
+    model = {"source": "empirical_regularized" if strength else "empirical", "runs": used,
              "durations": {t: ["empirical", sorted(v)] for t, v in durations.items() if len(v) >= 3},
-             "p_ok": {t: round(ok[t] / total[t], 4) for t in total if total[t] >= 3},
-             "counts": dict(total)}
+             "p_ok": {t: round((ok[t] + strength * PROBE_PRIORS.success(t)) / (total[t] + strength), 4)
+                      for t in total if total[t] >= 3},
+             "counts": dict(total), "evidence_counts": dict(ok), "prior_strength": strength}
     _write(Path(args.out), model)
     print(json.dumps({k: v for k, v in model.items() if k != "durations"}, indent=1))
     print({t: len(v[1]) for t, v in model["durations"].items()})
@@ -514,6 +523,24 @@ def cmd_figures(args) -> int:
     return 0
 
 
+def cmd_performance(args) -> int:
+    from openvlharness.parsec_vl.performance import run
+    from openvlharness.parsec_vl.report import performance_report
+
+    if args.from_results:
+        source = Path(args.from_results)
+        out = Path(args.out) if args.out else source.parent
+        out.mkdir(parents=True, exist_ok=True)
+        result = json.loads(source.read_text())
+    else:
+        identity = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}_{uuid4().hex[:8]}"
+        out = Path(args.out) if args.out else OUT / "performance" / identity
+        result = run(out, full=args.full, section=args.section)
+    performance_report(result, out)
+    print(f"Performance results in {out}", flush=True)
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -584,6 +611,8 @@ def main(argv=None) -> int:
     p = sub.add_parser("outcome-model", help="empirical tool outcome model from earlier recorded real runs")
     p.add_argument("--runs-dir", default="outputs/multi_agent")
     p.add_argument("--exclude", nargs="*", help="run ids to leave out (e.g. the task being evaluated)")
+    p.add_argument("--prior-strength", type=int, default=0,
+                   help="prior pseudocount for operational evidence rates; positive values require a physical call")
     p.add_argument("--out", default=str(P2 / "outcome_model.json"))
     p.set_defaults(func=cmd_outcome_model)
     p = sub.add_parser("demo", help="deterministic course demo (same plan sequential vs parallel; no model)")
@@ -608,6 +637,16 @@ def main(argv=None) -> int:
     p.add_argument("--results", default=str(ROOT / "results/reference"))
     p.add_argument("--out", default="docs/figures")
     p.set_defaults(func=cmd_figures)
+    p = sub.add_parser("performance", help="course Phase 2 controlled measurements and figures")
+    tier = p.add_mutually_exclusive_group()
+    tier.add_argument("--quick", action="store_true", help="default two timing trials")
+    tier.add_argument("--full", action="store_true", help="five trials and extended matrices")
+    p.add_argument("--section", choices=("all", "fixture", "planner", "runtime", "speculation", "continuation",
+                                         "readiness", "fastpath", "stress", "adaptive", "uncertainty", "crossover", "integrated"),
+                   default="all")
+    p.add_argument("--from-results", metavar="RESULTS_JSON", help="regenerate report and figures from recorded results")
+    p.add_argument("--out")
+    p.set_defaults(func=cmd_performance)
     args = parser.parse_args(argv)
     return args.func(args)
 

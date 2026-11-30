@@ -25,6 +25,7 @@ adaptive agent's unknown future work.
 from __future__ import annotations
 
 import json
+import math
 import statistics
 from collections import defaultdict
 from collections.abc import Iterable
@@ -58,6 +59,7 @@ def _stats(values: list[float]) -> dict[str, Any]:
 
 
 def _peak(intervals: Iterable[tuple[float, float]]) -> int:
+    intervals = [(s, e) for s, e in intervals if s < e]
     edges = sorted([(s, 1) for s, _ in intervals] + [(e, -1) for _, e in intervals], key=lambda x: (x[0], x[1]))
     level = peak = 0
     for _, delta in edges:
@@ -69,7 +71,7 @@ def _peak(intervals: Iterable[tuple[float, float]]) -> int:
 def _union(intervals: list[tuple[float, float]]) -> float:
     total, end = 0.0, None
     start = None
-    for s, e in sorted(intervals):
+    for s, e in sorted((s, e) for s, e in intervals if s < e):
         if end is None or s > end:
             if end is not None:
                 total += end - start
@@ -81,18 +83,166 @@ def _union(intervals: list[tuple[float, float]]) -> float:
     return total
 
 
+def _number(value: Any) -> bool:
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def observed_tool_path(records: list[dict]) -> dict[str, Any]:
+    """Longest weighted path along recorded edges between physical tool executions."""
+    spans = {}
+    for row in records:
+        start = row.get("backend_start_time", row.get("start_time"))
+        finish = row.get("backend_finish_time", row.get("finish_time"))
+        if _number(start) and _number(finish) and start <= finish:
+            spans[row["task_id"]] = (start, finish, row)
+    paths: dict[str, tuple[float, list[str]]] = {}
+    known_edges = unknown_edges = 0
+    release, queue = [], []
+    for task_id, (start, finish, row) in sorted(spans.items(), key=lambda item: item[1][1]):
+        meta = row.get("metadata") or {}
+        predecessors = set(row.get("dependency_ids") or []) | set(meta.get("published_prerequisite_tasks") or [])
+        known = [p for p in sorted(predecessors) if p in paths and spans[p][1] <= start]
+        known_edges += len(known)
+        unknown_edges += len(predecessors) - len(known)
+        weight, path = max((paths[p] for p in known), default=(0.0, []))
+        paths[task_id] = (weight + finish - start, [*path, task_id])
+        enqueued, dispatched = row.get("enqueue_time"), row.get("start_time")
+        if _number(enqueued) and _number(dispatched) and dispatched >= enqueued:
+            queue.append(dispatched - enqueued)
+            if known and len(known) == len(predecessors):
+                release.append(max(0.0, enqueued - max(spans[p][1] for p in known)))
+    span, path = max(paths.values(), default=(0.0, []))
+    return {"task_ids": path, "span_seconds": span if path else None, "edges": known_edges,
+            "unresolved_edges": unknown_edges, "scope": "recorded tool dependencies only",
+            "end_to_end_path_known": False, "dependency_release": _stats(release), "dispatch_queue": _stats(queue)}
+
+
+def repeated_input_requests(events: list[dict]) -> dict[str, Any]:
+    """Count repeated trace inputs for the single original image within one run.
+
+    This is an upper bound on candidates for reuse. Backend checkpoints and
+    independent verification intent are not certified by a matching trace key.
+    """
+    images = next((e.get("artifact_refs") or [] for e in events if e["event_type"] == "TASK_RECEIVED"), [])
+    requests = {}
+    backend = {}
+    durations = {}
+    for e in events:
+        kind, p = e["event_type"], e.get("payload") or {}
+        if kind == "TOOL_CALL_REQUESTED" and e.get("tool_name") != "Execute_Action_Plan":
+            requests[_inv(e)] = e
+        elif kind == "TOOL_CALL_STARTED" and p.get("backend"):
+            backend[_inv(e)] = p["backend"]
+        elif kind in ("TOOL_CALL_COMPLETED", "TOOL_CALL_FAILED") and _number(p.get("latency_seconds")):
+            durations[_inv(e)] = p["latency_seconds"]
+    groups: dict[tuple, list[tuple]] = defaultdict(list)
+    if len(images) == 1:
+        for inv, event in requests.items():
+            p = event["payload"]
+            inputs = p.get("visual_inputs") or []
+            if len(inputs) != 1 or inputs[0].get("registry_id") != "input_image_1" or inv not in backend:
+                continue
+            if not isinstance(p.get("arguments"), dict) or "argument" not in inputs[0]:
+                continue
+            args = dict(p["arguments"])
+            args[inputs[0]["argument"]] = images[0]
+            key = event["tool_name"], backend[inv], json.dumps(args, sort_keys=True)
+            groups[key].append((event["agent_id"], durations.get(inv), bool(p.get("adopted_from_speculation"))))
+    repeated = [group for group in groups.values() if len(group) > 1]
+    return {"logical_requests": len(requests), "single_input_requests_identifiable": sum(map(len, groups.values())),
+            "unique_trace_inputs": len(groups), "repeat_requests": sum(len(g) - 1 for g in repeated),
+            "same_actor_repeats": sum(len(g) - len({actor for actor, _, _ in g}) for g in repeated),
+            "cross_actor_repeats": sum(len({actor for actor, _, _ in g}) - 1 for g in repeated),
+            "adopted_speculative_repeats": sum(adopted for g in repeated for _, _, adopted in g[1:]),
+            "repeat_call_seconds_upper_bound": sum(seconds or 0.0 for g in repeated for _, seconds, _ in g[1:])}
+
+
+def run_performance(events: list[dict]) -> dict[str, Any]:
+    """Only explicit endpoints establish drain. Historical answer timing uses event timestamps."""
+    if not events:
+        return {"answer_ready_seconds": None, "resource_drained_seconds": None}
+    data = intervals(events)
+    origin = _ts(events[0]["timestamp"])
+    answer = drained = logging = residual = None
+    phases: dict[str, list[tuple[float, float]]] = defaultdict(list)
+    tokens = defaultdict(int)
+    rounds = {}
+    records = {}
+    starts = 0
+    for event in events:
+        p = event.get("payload") or {}
+        kind = event["event_type"]
+        if kind == "MODEL_REQUEST_STARTED":
+            starts += 1
+        elif kind == "MODEL_RESPONSE_RECEIVED":
+            for key, value in (p.get("usage") or {}).items():
+                if _number(value):
+                    tokens[key] += value
+        elif kind in ("FINAL_ANSWER_RECORDED", "RUN_COMPLETED"):
+            seconds = p.get("answer_ready_seconds")
+            if _number(seconds):
+                answer = seconds
+            elif answer is None:
+                answer = _ts(event["timestamp"]) - origin
+        elif kind == "RUN_RESOURCES_DRAINED":
+            drained = p.get("resource_drained_seconds")
+            logging = p.get("event_logging")
+            residual = p.get("planning_residual")
+        elif kind == "INVESTIGATION_ROUND_STARTED":
+            rounds[p.get("round"), p.get("kind")] = _ts(event["timestamp"]) - origin
+        elif kind == "INVESTIGATION_ROUND_COMPLETED":
+            start = rounds.pop((p.get("round"), p.get("kind")), None)
+            if start is not None:
+                phases["coordination_round"].append((start, _ts(event["timestamp"]) - origin))
+        elif kind in ("PLAN_EVALUATION_COMPLETED", "MODEL_RESPONSE_PARSED", "TOOL_CALL_COMPLETED", "PLAN_CANDIDATES_GENERATED"):
+            label, seconds = {
+                "PLAN_EVALUATION_COMPLETED": ("planning", p.get("wall_seconds")),
+                "MODEL_RESPONSE_PARSED": ("model_response_parse", p.get("seconds")),
+                "TOOL_CALL_COMPLETED": ("artifact_publication", p.get("publication_seconds")),
+                "PLAN_CANDIDATES_GENERATED": ("plan_validation", ((p.get("plan") or {}).get("estimates") or {}).get("validation_seconds")),
+            }[kind]
+            if _number(seconds) and seconds > 0:
+                end = _ts(event["timestamp"]) - origin
+                phases[label].append((max(0.0, end - seconds), end))
+        elif kind in ("SCHEDULER_TASK_STARTED", "SCHEDULER_TASK_FINISHED", "SCHEDULER_TASK_RETURNED"):
+            records[p["task_id"]] = p
+    physical = [r for r in records.values() if _number(r.get("start_time"))]
+    categories = {"model_request": [(m["start"], m["end"]) for m in data["model"]],
+                  "tool": data["physical_tool_intervals"], "planning": phases.pop("planning", []), **phases}
+    activity = {kind: {"busy_seconds": _union(values), "work_seconds": sum(e - s for s, e in values if s < e)}
+                for kind, values in categories.items()}
+    return {"answer_ready_seconds": answer, "resource_drained_seconds": drained,
+            "post_answer_seconds": max(0.0, drained - answer) if _number(drained) and _number(answer) else None,
+            "event_logging": logging, "planning_residual": residual, "activity": activity,
+            "combined_busy_seconds": _union([span for label, values in categories.items()
+                                             if label != "coordination_round" for span in values]),
+            "model_requests": starts, "model_usage": dict(tokens) or None,
+            "unclosed_model_requests": max(0, starts - len(data["model"])),
+            "physical_tool_calls": len(data["physical_tool_intervals"]),
+            "tool_path": observed_tool_path(list(records.values())), "scheduled_physical_calls": len(physical),
+            "repeated_input_requests": repeated_input_requests(events),
+            "backend_queue_time_available": False}
+
+
 def intervals(events: list[dict[str, Any]]) -> dict[str, Any]:
     """Model, tool, waiting, publication, and scheduler intervals (seconds from run start)."""
     t0 = _ts(events[0]["timestamp"])
     # With the PARSEC-VL scheduler, TOOL_CALL_COMPLETED is emitted at in-order publication,
     # which can be later than the backend finished; use the scheduler's own interval then.
     executed_at: dict[str, tuple[float, float]] = {}
+    scheduled_intervals = {}
     for e in events:
         p = e.get("payload") or {}
-        if e["event_type"] == "SCHEDULER_TASK_FINISHED" and p.get("start_wall") and p.get("finish_wall"):
-            inv = (p.get("metadata") or {}).get("invocation_id")
+        if e["event_type"] in ("SCHEDULER_TASK_FINISHED", "SCHEDULER_TASK_RETURNED") and p.get("start_wall") and p.get("finish_wall"):
+            metadata = p.get("metadata") or {}
+            inv = metadata.get("invocation_id") or metadata.get("logical_request_id")
+            begin, end = _ts(p["start_wall"]) - t0, _ts(p["finish_wall"]) - t0
+            if _number(p.get("backend_start_time")) and _number(p.get("backend_finish_time")):
+                offset = begin - p["start_time"]
+                begin, end = offset + p["backend_start_time"], offset + p["backend_finish_time"]
+            scheduled_intervals[p["task_id"]] = (begin, end)
             if inv:
-                executed_at[inv] = (_ts(p["start_wall"]) - t0, _ts(p["finish_wall"]) - t0)
+                executed_at[inv] = (begin, end)
     model_start: dict[str, dict] = {}
     model: list[dict[str, Any]] = []
     requested: dict[str, dict] = {}
@@ -109,12 +259,12 @@ def intervals(events: list[dict[str, Any]]) -> dict[str, Any]:
         if etype in BARRIER_EVENTS:
             barriers.append(at)
         elif etype == "MODEL_REQUEST_STARTED":
-            model_start[p.get("request_id")] = {"agent": agent, "at": at, "phase": p.get("phase")}
-        elif etype in ("MODEL_RESPONSE_RECEIVED", "MODEL_REQUEST_FAILED") and p.get("request_id") in model_start:
-            begin = model_start.pop(p["request_id"])
+            model_start[(agent, p.get("request_id"))] = {"agent": agent, "at": at, "phase": p.get("phase")}
+        elif etype in ("MODEL_RESPONSE_RECEIVED", "MODEL_REQUEST_FAILED") and (agent, p.get("request_id")) in model_start:
+            begin = model_start.pop((agent, p.get("request_id")))
             latency = p.get("latency_seconds")
-            duration = float(latency) if isinstance(latency, (int, float)) else at - begin["at"]
-            model.append({"agent": agent, "start": at - duration, "end": at, "duration": duration,
+            duration = float(latency) if _number(latency) else at - begin["at"]
+            model.append({"agent": agent, "start": max(0.0, at - duration), "end": at, "duration": max(0.0, duration),
                           "ok": etype == "MODEL_RESPONSE_RECEIVED", "kind": "model"})
         elif etype == "TOOL_CALL_REQUESTED":
             requested[_inv(e)] = {"agent": agent, "at": at, "tool": e.get("tool_name")}
@@ -128,7 +278,7 @@ def intervals(events: list[dict[str, Any]]) -> dict[str, Any]:
             if inv in executed_at:
                 begin, end = executed_at[inv]
                 duration = end - begin
-            elif isinstance(latency, (int, float)):
+            elif _number(latency):
                 duration = float(latency)
                 begin = at - duration
             else:  # parse error, unknown tool, budget denial: nothing executed
@@ -136,6 +286,7 @@ def intervals(events: list[dict[str, Any]]) -> dict[str, Any]:
             tools.append({"agent": agent, "tool": e.get("tool_name"), "requested": req["at"],
                           "started": started.get(inv, {}).get("at"), "start": begin, "end": end, "duration": duration,
                           "ok": bool(p.get("ok")), "invocation_id": inv, "kind": "tool",
+                          "plan_wrapper": e.get("tool_name") == "Execute_Action_Plan",
                           "error": (p.get("error") or {}).get("code") if isinstance(p.get("error"), dict) else None})
             completed_at[inv] = at
         elif etype == "MEMORY_WRITTEN" and _inv(e) in completed_at:
@@ -145,8 +296,11 @@ def intervals(events: list[dict[str, Any]]) -> dict[str, Any]:
         elif etype == "MESSAGE_SENT":
             messages += 1
     end = _ts(events[-1]["timestamp"]) - t0
+    physical = [span for span in scheduled_intervals.values() if span[1] > span[0]]
+    physical.extend((t["start"], t["end"]) for t in tools if t["duration"] > 0
+                    and not t["plan_wrapper"] and t["invocation_id"] not in executed_at)
     return {"model": model, "tools": tools, "published": published, "scheduler": scheduler,
-            "messages": messages, "barriers": barriers, "wall": end}
+            "messages": messages, "barriers": barriers, "wall": end, "physical_tool_intervals": physical}
 
 
 def _turns(agent_nodes: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -220,10 +374,11 @@ def profile_run(run_dir: str | Path) -> dict[str, Any]:
     events = load_events(run_dir)
     data = intervals(events)
     model, tools = data["model"], data["tools"]
-    executed = [t for t in tools if t["duration"] > 0]
+    executed = [t for t in tools if t["duration"] > 0 and not t["plan_wrapper"]]
     model_ids = {(e.get("payload") or {}).get("model_id") for e in events if e["event_type"] == "MODEL_REQUEST_STARTED"}
     real_model = _uses_real_model(Path(run_dir), events)
-    busy_union = _union([(n["start"], n["end"]) for n in [*model, *executed]])
+    performance = run_performance(events)
+    busy_union = _union([(n["start"], n["end"]) for n in model] + data["physical_tool_intervals"])
     by_tool: dict[str, list[float]] = defaultdict(list)
     for t in executed:
         by_tool[t["tool"]].append(t["duration"])
@@ -238,6 +393,7 @@ def profile_run(run_dir: str | Path) -> dict[str, Any]:
         "execution_mode": config.get("execution_mode"),
         "tool_scheduler": (config.get("tool_scheduler") or {}).get("policy", "off"),
         "wall_seconds": round(data["wall"], 4),
+        "performance": performance,
         "model_requests": _stats([m["duration"] for m in model]),
         "model_requests_by_agent": {a: _stats([m["duration"] for m in model if m["agent"] == a])
                                     for a in sorted({m["agent"] for m in model})},
@@ -249,14 +405,14 @@ def profile_run(run_dir: str | Path) -> dict[str, Any]:
         "scheduler_queue_wait": _stats([s["start_time"] - s["enqueue_time"] for s in data["scheduler"]
                                         if s.get("start_time") is not None and s.get("enqueue_time") is not None]),
         "messages": data["messages"],
-        # Busy time / wall time; can exceed 1 when calls of different agents overlap.
+        # Each category uses its interval union; categories can overlap.
         "share_of_wall": {
-            "model": round(sum(m["duration"] for m in model) / data["wall"], 4) if data["wall"] else None,
-            "tools": round(sum(t["duration"] for t in executed) / data["wall"], 4) if data["wall"] else None,
-            "neither (orchestration, queueing, I/O outside calls)": round(1 - busy_union / data["wall"], 4) if data["wall"] else None,
+            "model": round(performance["activity"]["model_request"]["busy_seconds"] / data["wall"], 4) if data["wall"] else None,
+            "tools": round(performance["activity"]["tool"]["busy_seconds"] / data["wall"], 4) if data["wall"] else None,
+            "neither (orchestration, queueing, I/O outside calls)": round(max(0.0, 1 - busy_union / data["wall"]), 4) if data["wall"] else None,
         },
         "peak_concurrent_model_requests": _peak([(m["start"], m["end"]) for m in model]),
-        "peak_concurrent_tool_calls": _peak([(t["start"], t["end"]) for t in executed]),
+        "peak_concurrent_tool_calls": _peak(data["physical_tool_intervals"]),
         "dependencies": dependency_metrics(data),
     }
 

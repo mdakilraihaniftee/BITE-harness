@@ -43,7 +43,7 @@ def prepare(out):
 
 def main():
     os.chdir(ROOT)
-    r = Runner("verify")
+    r = Runner("verify", tier="browser")
     require(shutil.which("node") and shutil.which("google-chrome"), "Node and Chrome are required")
     fixture = None
     with (r.out / "browser_fixture_preparation.log").open("w") as log, contextlib.redirect_stdout(log):
@@ -53,6 +53,28 @@ def main():
         return r.finish()
     runs = r.out / "runs"
     r.env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + r.env.get("PATH", "")
+    performance = os.getenv("PARSEC_PERFORMANCE_RESULTS")
+    performance_flags = []
+    if performance:
+        performance_dir = Path(performance).resolve()
+        data = read(performance_dir / "results.json")
+        sample = next(row for row in data["fixture"]["trials"]
+                      if row["variant"] == "E5 optimized" and row["planning_events"]
+                      and row["plan_count"] > 0 and row["workers"] == 1)
+        run_id = sample["run_id"]
+        shutil.copytree(performance_dir / "runs" / run_id, runs / run_id)
+        os.environ["STUDIO_EXPERIMENTS_DIR"] = str(performance_dir)
+        performance_flags = ["--performance", run_id]
+    continuation = os.getenv("PARSEC_CONTINUATION_RESULTS")
+    if continuation:
+        directory = Path(continuation).resolve()
+        data = read(directory / "results.json")
+        sample = max((row for row in data["continuation"]["trials"] if row["early_crops"] > 0),
+                     key=lambda row: row["settings"]["original_ocr_delay"])
+        run_id = sample["run_id"]
+        shutil.copytree(directory / "runs" / run_id, runs / run_id)
+        performance_flags = ["--continuation", run_id]
+        os.environ["STUDIO_EXPERIMENTS_DIR"] = str(directory)
     for script, name in (("studio_protocol_fixture.py", "studio_protocol_fixture"),
                          ("multi_agent_smoke.py", "studio_demo_architecture")):
         if not r.command(f"Prepare {name}", [sys.executable, f"scripts/{script}", "--output-dir", str(runs), "--run-id", name]):
@@ -65,7 +87,8 @@ def main():
     ids = fixture["run_ids"]
     try:
         for suite, flags in (
-            ("parsec", ["--parsec", ",".join(ids[k] for k in ("legacy", "sequential", "parallel", "adopted", "pruned", "four_workers"))]),
+            ("parsec", ["--parsec", ",".join(ids[k] for k in ("legacy", "sequential", "parallel", "adopted", "pruned", "four_workers")),
+                        *performance_flags]),
             ("simple", ["--simple", "fixture_w1_memoff_peeroff,fixture_w4_memoff_peeron,example_fsc147_row25"]),
             ("story", ["--story", "example_fsc147_row25,fixture_w1_memoff_peeroff,studio_protocol_fixture,fixture_w2_memon_peeron"]),
             ("visual", ["--visual", "visual_chain_fixture,fsc147_val_row_24_20261118_095252"]),

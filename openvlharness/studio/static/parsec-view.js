@@ -25,10 +25,13 @@
     const tasks = new Map();
     const plans = new Map();
     const toolEvent = new Map();      // invocation id -> event id (completed preferred)
+    const dependencyReady = new Map();
+    const observationCommit = new Map();
     const budget = [];
     const pools = [];
     const modelOpen = new Map();      // request id -> {agent, wall}
     const modelCalls = [];
+    let answerWall = null, drainWall = null, performance = null;
     let offset = null, lastWall = null, config = null, scheduler = null, planning = null;
     const planOf = (id) => {
       if (!plans.has(id)) plans.set(id, {plan_id: id, plan: null, agent: null, eventId: null, decision: null, evaluations: [],
@@ -43,9 +46,11 @@
         case "RUN_CONFIGURATION_RECORDED": config = p.effective_config || null; break;
         case "SCHEDULER_CONFIGURED": scheduler = p; break;
         case "PLANNING_CONFIGURED": planning = p; break;
+        case "RUN_COMPLETED": answerWall = t; break;
+        case "RUN_RESOURCES_DRAINED": drainWall = t; performance = p; break;
         case "PLANNING_POOL_STARTED": pools.push({wall: t, seconds: p.startup_seconds, processes: p.processes, eventId: e.event_id}); break;
-        case "SCHEDULER_TASK_STARTED": case "SCHEDULER_TASK_FINISHED": {
-          const finished = e.event_type === "SCHEDULER_TASK_FINISHED";
+        case "SCHEDULER_TASK_STARTED": case "SCHEDULER_TASK_FINISHED": case "SCHEDULER_TASK_RETURNED": {
+          const finished = e.event_type !== "SCHEDULER_TASK_STARTED";
           const prior = tasks.get(p.task_id) || {};
           tasks.set(p.task_id, {...prior, ...p, finished, eventId: e.event_id});
           if (offset === null && p.start_wall && typeof p.start_time === "number") offset = wall(p.start_wall) - p.start_time;
@@ -57,6 +62,10 @@
           break;
         }
         case "PLAN_SELECTED": Object.assign(planOf(p.plan_id), {decision: p.decision, lead: p.lead_branch, selectedEventId: e.event_id}); break;
+        case "PLAN_DEPENDENCY_READY": dependencyReady.set(p.task_id, t); break;
+        case "PLAN_OBSERVATION_COMMITTED":
+          if (p.visibility === "agent") observationCommit.set(p.task_id, t);
+          break;
         case "PLAN_EVALUATION_STARTED": case "PLAN_EVALUATION_COMPLETED": case "PLAN_EVALUATION_SKIPPED":
           planOf(p.plan_id).evaluations.push({...p, kind: e.event_type, wall: t, eventId: e.event_id}); break;
         case "SPECULATIVE_TASK_ADMITTED": planOf(p.plan_id).speculative.add(p.task_id); break;
@@ -113,7 +122,12 @@
         enqueue: t.enqueue_time ?? t.created_time ?? null, start: started ? t.start_time : null,
         // A running bar ends at "now" (the latest visible event on the scheduler clock), never at its future finish.
         // Event timestamps and scheduler anchors can differ by microseconds, so it never ends before its own start.
-        end: started ? (t.finished ? (t.finish_time ?? null) : Math.max(t.start_time, now ?? t.start_time)) : (t.finish_time ?? null), open: running,
+        end: started ? (t.finished ? (t.returned_time ?? t.finish_time ?? null) : Math.max(t.start_time, now ?? t.start_time)) : (t.finish_time ?? null), open: running,
+        backendStart: t.backend_start_time ?? null, backendFinish: t.backend_finish_time ?? null,
+        privateReady: toSched(dependencyReady.get(t.task_id) ?? null),
+        observationCommit: toSched(observationCommit.get(t.task_id) ?? null),
+        releaseKind: meta.dependency_release_kind || null,
+        prerequisiteTasks: meta.published_prerequisite_tasks || [],
         status: t.status, state, speculative, adopted, budget: t.budget_used || 0, failure: t.failure_reason,
         plan: meta.plan_id || null, branch: meta.branch_id || null, action: meta.action_id || null,
         invocation: meta.logical_request_id || meta.invocation_id || null,
@@ -163,6 +177,7 @@
         ...[...modelOpen.values()].map((m) => ({agent: m.agent, start: toSched(m.wall), end: now, open: true, eventId: m.eventId}))]
         .filter((m) => m.start !== null),
       budget: summary, budgetSeries, now, offset, config, scheduler, planning,
+      answerAt: toSched(answerWall), drainAt: toSched(drainWall), performance,
       capacities: scheduler?.capacities || {}, policy: config?.tool_scheduler?.policy || scheduler?.policy || null,
     };
   }
@@ -238,14 +253,16 @@
 
   function criticalPath(entry, tasks) {
     const {nodes, edges} = planGraph(entry, tasks);
-    const dur = (n) => (n.task && n.task.start !== null && n.task.end !== null ? n.task.end - n.task.start : 0);
+    const dur = (n) => n.task && !n.task.open && n.task.start !== null && n.task.end !== null
+      ? (n.task.backendFinish ?? n.task.end) - (n.task.backendStart ?? n.task.start) : 0;
     const memo = new Map();
     const best = (id) => {
       if (memo.has(id)) return memo.get(id);
       const node = nodes.find((n) => n.id === id);
       const next = edges.filter((e) => e.from === id).map((e) => best(e.to));
       const tail = next.reduce((a, b) => (b.length > a.length ? b : a), {length: 0, ids: []});
-      const value = {length: (node ? dur(node) : 0) + tail.length, ids: node ? [id, ...tail.ids] : tail.ids};
+      const value = {length: (node ? dur(node) : 0) + tail.length,
+        ids: node && dur(node) > 0 ? [id, ...tail.ids] : tail.ids};
       memo.set(id, value);
       return value;
     };
@@ -345,10 +362,19 @@
       box.addEventListener("change", () => { this.showCritical = box.checked; this.render(); }); crit.append(box, " critical path");
       bar.append(fit, crit, h("span", "pv-legend", "▮ executing   ▯ queued   ▨ speculative   ◻ adopted   ░ unused / cancelled"));
       body.append(bar);
+      if (this.showCritical) body.append(h("p", "muted", "Highlighted paths use completed tool intervals and declared dependencies. Full model and coordination causality is unavailable."));
+      if (model.performance) {
+        const p = model.performance;
+        const residual = p.planning_residual;
+        const text = `Answer ready ${fmt(p.answer_ready_seconds)} s · resources drained ${fmt(p.resource_drained_seconds)} s`;
+        body.append(h("p", "pv-run-boundaries", text + (residual?.batches
+          ? ` · ${residual.completed_batches} of ${residual.batches} detached batches completed · CPU ${fmt(residual.cpu_seconds)} s` : "")));
+      }
       const groups = lanes(model, this.mode);
       const times = [];
       for (const t of model.tasks) for (const x of [t.enqueue, t.start, t.end]) if (typeof x === "number") times.push(x);
       for (const e of model.evaluations) for (const x of [e.start, e.end]) if (typeof x === "number") times.push(x);
+      for (const t of [model.answerAt, model.drainAt]) if (typeof t === "number") times.push(t);
       if (typeof model.now === "number") times.push(model.now);
       if (!times.length) { body.append(h("p", "pv-empty", "Tasks are queued; no execution interval has been recorded yet.")); return; }
       const lo = Math.min(...times), hi = Math.max(...times, lo + 1e-3);
@@ -382,6 +408,12 @@
       }
       if (typeof model.now === "number" && model.tasks.some((t) => t.open)) {
         svg.append(s("line", {x1: x(model.now), x2: x(model.now), y1: top - 4, y2: H - 18, class: "pv-now"}), s("text", {x: x(model.now) + 3, y: H - 6, class: "pv-tick"}, "now"));
+      }
+      for (const [label, at] of [["Answer", model.answerAt], ["Drained", model.drainAt]]) {
+        if (at === null || at < v0 || at > v1) continue;
+        svg.append(s("line", {x1: x(at), x2: x(at), y1: top, y2: H - 18, class: "pv-now"}),
+          s("text", {x: x(at) - 3, y: label === "Answer" ? H - 6 : H - 17, class: "pv-tick",
+            "text-anchor": "end"}, label));
       }
       svg.addEventListener("wheel", (ev) => {
         ev.preventDefault();
@@ -465,6 +497,17 @@
         ["Plan / branch / action", task.plan ? `${task.plan.split(".").at(-1)} / ${String(task.branch).split(".").at(-1)} / ${task.action}` : "—"],
         ["Budget charged", task.budget], ["Scheduler task", task.id]];
       if (task.failure) rows.push(["Failure", task.failure]);
+      if (task.backendFinish !== null) rows.push(["Backend finished", `${fmt(task.backendFinish)} s`]);
+      if (task.privateReady !== null) rows.push(["Coordinates available inside plan", `${fmt(task.privateReady)} s`]);
+      if (task.releaseKind) {
+        const prerequisites = task.prerequisiteTasks.map((id) => this.model.tasks.find((t) => t.id === id));
+        const privateReady = prerequisites.map((t) => t?.privateReady).filter(Number.isFinite);
+        rows.push(["Dependency release", task.releaseKind === "validated_coordinates"
+          ? "Validated coordinates" : "Ordered observation"]);
+        if (privateReady.length && task.releaseKind === "validated_coordinates")
+          rows.push(["Prerequisite ready", `${fmt(Math.max(...privateReady))} s`]);
+      }
+      if (task.observationCommit !== null) rows.push(["Observation committed", `${fmt(task.observationCommit)} s`]);
       for (const [k, v] of rows) dl.append(h("dt", "", k), h("dd", "", v));
       card.append(dl);
       if (task.evidenceEvent && this.handlers.onEvidence) {
@@ -503,6 +546,52 @@
       if (entry.plan.estimates?.inferred_dependencies) right.append(h("p", "muted", `Dependencies added from "$id" references: ${entry.plan.estimates.inferred_dependencies.map((d) => `${d.action} after ${d.depends_on.join(", ")}`).join("; ")}.`));
       const decision = decisionText(entry);
       if (decision.length) { const ul = h("ul", "pv-decision"); for (const line of decision) ul.append(h("li", "", line)); right.append(ul); }
+      const execution = entry.decision?.execution;
+      if (execution) {
+        const descriptions = {single_action_fast: "Single-action fast path", serial_chain_fast: "Serial dependency fast path",
+          single_action: "Single action", serial_chain: "Serial dependency chain", parallel_dag: "Parallel DAG",
+          conditional: "Conditional branches"};
+        right.append(h("p", "pv-execution-path", `${descriptions[execution.selected_execution_path] || execution.plan_structure}`
+          + (execution.skip_reason ? ` · ${execution.skip_reason}` : "")));
+      }
+      if (entry.evaluations.length) {
+        const inspector = h("details", "pv-planning-inspector");
+        inspector.append(h("summary", "", "Planning decisions"));
+        const started = new Map(entry.evaluations.filter((e) => e.kind === "PLAN_EVALUATION_STARTED")
+          .map((e) => [e.decision_id || e.purpose, e]));
+        const table = h("table", "pv-table");
+        const header = h("tr");
+        for (const label of ["Decision", "Predicted", "Observed"]) header.append(h("th", "", label));
+        table.append(header);
+        for (const ev of entry.evaluations) {
+          if (ev.kind === "PLAN_EVALUATION_STARTED") continue;
+          const begin = started.get(ev.decision_id || ev.purpose);
+          const gate = begin?.gate || ev;
+          const row = h("tr");
+          const fields = [
+            `${ev.purpose} · ${gate.backend || "—"}${gate.reason ? ` · ${gate.reason}` : ""}`,
+            `Candidates ${gate.candidates ?? begin?.candidates ?? "—"} · pool ${gate.pool_warm == null ? "—" : gate.pool_warm ? "warm" : "cold"} · budget ${fmt(gate.time_budget_s ?? begin?.time_budget_s)} s · in process ${fmt(gate.predicted_sequential_s)} s · parallel ${fmt(gate.predicted_parallel_s)} s`,
+            `${fmt(ev.wall_seconds)} s · ${ev.rollouts_completed ?? "—"} rollouts/candidate · ${ev.stop_reason || (ev.complete ? "complete" : "partial")} · detached ${ev.residual_batches ?? "—"}`,
+          ];
+          for (const field of fields) row.append(h("td", "", field));
+          table.append(row);
+        }
+        inspector.append(table);
+        right.append(inspector);
+      }
+      if (entry.decision?.speculation?.terms) {
+        const inspector = h("details", "pv-speculation-inspector");
+        inspector.append(h("summary", "", "Speculation decisions"));
+        const spec = entry.decision.speculation;
+        inspector.append(h("p", "muted", `Policy ${spec.policy} · remaining tool budget ${spec.remaining_budget ?? "—"}`));
+        for (const [branch, terms] of Object.entries(spec.terms)) {
+          const actual = entry.plan.branches.find((b) => b.name === branch)?.status || "—";
+          const score = terms.score == null ? `gain ${fmt(terms.gain)}, loss ${fmt(terms.loss)}, need estimate ${fmt(terms.q, 2)}`
+            : `expected latency ${fmt(terms.latency_s)} s, expected cost ${fmt(terms.cost, 2)} calls, expected unused ${fmt(terms.wasted_calls, 2)} calls`;
+          inspector.append(h("p", "", `${branch} · ${score} · incremental model saving ${fmt(terms.incremental_model_s)} s · ${terms.rejected || (spec.chosen?.includes(branch) ? "admitted" : "declined")} · recorded state ${actual}`));
+        }
+        right.append(inspector);
+      }
       const pvo = predictedVsObserved(entry, this.model.tasks);
       if (pvo) {
         const table = h("table", "pv-table"); const head = h("tr"); for (const c of ["", "Predicted (Monte Carlo)", "Observed"]) head.append(h("th", "", c)); table.append(head);
@@ -648,6 +737,23 @@
         table.append(tr);
       }
       body.append(table);
+      if (exp.id.startsWith("performance_") && exp.rows.length === 2) {
+        const deltas = h("table", "pv-table pv-comparison-deltas");
+        const header = h("tr");
+        for (const label of ["Metric", "Optimized minus original"]) header.append(h("th", "", label));
+        deltas.append(header);
+        const original = exp.rows.find((r) => r.label === "E5 original");
+        const optimized = exp.rows.find((r) => r.label === "E5 optimized");
+        for (const key of exp.metrics) {
+          const a = original?.values[key], b = optimized?.values[key];
+          const row = h("tr");
+          const delta = typeof a === "number" && typeof b === "number" ? b - a : null;
+          row.append(h("td", "", exp.metric_labels[key]), h("td", "",
+            delta === null ? "—" : `${delta > 0 ? "+" : ""}${fmt(delta)} ${exp.units[key] || ""}`));
+          deltas.append(row);
+        }
+        body.append(deltas);
+      }
       if (exp.notes?.length) { const ul = h("ul", "pv-notes"); for (const n of exp.notes) ul.append(h("li", "", n)); body.append(ul); }
       body.append(h("p", "muted", `Source: ${exp.source}. Recorded results only; nothing is executed from this view.`));
     }

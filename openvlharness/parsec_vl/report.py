@@ -56,6 +56,80 @@ def load_comparisons(base: str | Path = "outputs/parsec_vl") -> list[dict[str, A
     base = Path(base)
     out: list[dict[str, Any]] = []
 
+    path, performance = _first(base, "results.json")
+    continuation = performance.get("continuation") if isinstance(performance, dict) else None
+    if isinstance(continuation, dict):
+        groups = continuation.get("groups", [])
+        raw = {r["run_id"]: r for r in continuation.get("trials", [])}
+        metrics = ["answer_ready", "resource_drained", "model_requests", "tool_calls", "planning",
+                   "speculative_waste", "correct"]
+        labels = dict(zip(metrics, ("Answer ready", "Resources drained", "Model requests", "Physical tool calls",
+                                    "Planning busy", "Unused speculative calls", "Exact answer rate")))
+        for regime, workers in sorted({(r["regime"], r["workers"]) for r in groups
+                                       if r["regime"].startswith(("crossover-", "readiness-"))}):
+            selected = [r for r in groups if (r["regime"], r["workers"]) == (regime, workers)]
+            experiments = [raw.get(run) for group in selected for run in group["run_ids"]]
+            if not experiments or any(row is None for row in experiments):
+                continue
+            def signature(row):
+                cfg = row["effective"]
+                settings = row["settings"]
+                return (row["workload"], row["workers"], cfg["budgets"], cfg["communication_enabled"],
+                        cfg["optional_worker_memory_enabled"], cfg["max_concurrent_workers"],
+                        cfg["peer_communication_enabled"], settings.get("model_delay"),
+                        settings.get("original_ocr_delay"), settings.get("tool_delay"), settings.get("capacities"))
+            if any(signature(row) != signature(experiments[0]) for row in experiments):
+                continue
+            out.append(_experiment(
+                f"continuation_{regime}_{workers}", f"{regime.replace('-', ' ')} s, {workers} worker(s)",
+                "FIXTURE", "Matched fixture inputs and resource settings. OFF uses individual decisions. Policy can alter the trajectory.",
+                path, metrics, labels, {k: "s" for k in ("answer_ready", "resource_drained", "planning")},
+                [{"label": r["variant"], "values": {m: r["metrics"][m]["mean"] for m in metrics},
+                  "sd": {"answer_ready": r["metrics"]["answer_ready"]["sd"]}} for r in selected]))
+        reference = Path(__file__).resolve().parents[2] / "results" / "reference"
+        if base.resolve() != reference.resolve():
+            out.extend(load_comparisons(reference))
+    if isinstance(performance, dict) and isinstance(performance.get("fixture"), dict):
+        groups = performance["fixture"].get("groups", [])
+        raw = {r["run_id"]: r for r in performance["fixture"].get("trials", [])}
+        keys = ["answer_ready", "resource_drained", "model_requests", "planning", "tool_calls",
+                "speculative_waste", "budget_used", "completion", "correct"]
+        labels = dict(zip(keys, ["Answer ready", "Resources drained", "Model requests", "Planning busy",
+                                 "Physical tool calls", "Unused speculative calls", "Tool budget used",
+                                 "Completion rate", "Exact sign answer rate"]))
+        units = {k: "s" for k in ("answer_ready", "resource_drained", "planning")}
+        for workers in sorted({r["workers"] for r in groups if r["regime"] == "adaptive"}):
+            matched = [r for r in groups if r["workers"] == workers and r["regime"] == "adaptive"
+                       and r["workload"] == "fallback" and r["variant"] in ("E5 original", "E5 optimized")]
+            if len(matched) != 2 or any(r["metrics"]["answer_ready"]["mean"] is None for r in matched):
+                continue
+            paired = [[raw.get(run) for run in row["run_ids"]] for row in matched]
+            if not paired[0] or len(paired[0]) != len(paired[1]) or any(r is None for pair in paired for r in pair):
+                continue
+
+            def conditions(row):
+                config = row["effective"]
+                return (row["trial"], row["evidence"], row["workload"], config["num_workers"],
+                        config["max_concurrent_workers"], config["optional_worker_memory_enabled"],
+                        config["communication_enabled"], config["peer_communication_enabled"],
+                        config["execution_mode"], config["budgets"], config["tool_scheduler"]["workers"],
+                        config["tool_scheduler"]["service_capacity"])
+
+            if any(
+                conditions(a) != conditions(b)
+                for a, b in zip(*(sorted(pair, key=lambda r: r["trial"]) for pair in paired))
+            ):
+                continue
+            rows = [{"label": r["variant"], "values": {k: r["metrics"][k]["mean"] for k in keys},
+                     "sd": {"answer_ready": r["metrics"]["answer_ready"]["sd"]}} for r in matched]
+            out.append(_experiment(
+                f"performance_fallback_{workers}", f"Baseline and optimized E5, {workers} worker(s)", "FIXTURE",
+                "Same sign scene, team size and budgets. Planning and speculation policies can change the tool trajectory.",
+                path, keys, labels, units, rows, higher=["completion", "correct"]))
+        reference = Path(__file__).resolve().parents[2] / "results" / "reference"
+        if base.resolve() != reference.resolve():
+            out.extend(load_comparisons(reference))
+
     # FIXTURE: whole multi-agent runs, OFF and E0-E5 (adaptive: E3-E5 use the plan protocol).
     path, data = _first(base, "phase3/whole/variants.json")
     if data:
@@ -194,6 +268,281 @@ def load_comparisons(base: str | Path = "outputs/parsec_vl") -> list[dict[str, A
                                ["calls", "plans", "answer"], {"calls": "Tool calls", "plans": "Plans proposed", "answer": "Final answer"},
                                {}, real, notes=["Reference answer for this row: 38 (all runs answered 46)."]))
     return out
+
+
+def performance_report(result: dict, out: Path) -> None:
+    """Render a short report and publication figures from measured performance records."""
+    import statistics
+
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    figures = out / "figures"
+    figures.mkdir(exist_ok=True)
+    lines = ["# PARSEC-VL Course Phase 2", "",
+             f"Controlled {result['manifest']['tier']} tier, seed {result['manifest']['seed']}.", ""]
+
+    def save(fig, filename):
+        fig.savefig(figures / f"{filename}.png", dpi=200, bbox_inches="tight")
+        plt.close(fig)
+        lines.extend([f"![{filename.replace('_', ' ')}](figures/{filename}.png)", ""])
+
+    def bars(filename, labels, values, *, title, ylabel, errors=None, legend=False):
+        fig, ax = plt.subplots(figsize=(max(6, len(labels) * .8), 3.6), layout="constrained")
+        width = .75 / len(values)
+        for i, (key, ys) in enumerate(values.items()):
+            offsets = [x + width * (i - (len(values) - 1) / 2) for x in range(len(labels))]
+            ax.bar(offsets, ys, width, label=key, yerr=errors.get(key) if errors else None,
+                   capsize=3 if errors else 0)
+        ax.set(xticks=range(len(labels)), xticklabels=labels, title=title, ylabel=ylabel)
+        ax.tick_params(axis="x", labelrotation=20 if len(labels) > 3 else 0)
+        ax.grid(axis="y", alpha=.25)
+        ax.set_axisbelow(True)
+        if legend or len(values) > 1:
+            ax.legend()
+        save(fig, filename)
+
+    fixture = result.get("fixture", {})
+    groups = fixture.get("groups", [])
+    if groups:
+        lines.extend(["## FIXTURE matched protocol and integrated policy results", "",
+                      "| Workload | Condition | Team size | Answer s (mean ± SD) | Drain s | Model requests | Physical calls | Correct |",
+                      "|---|---|---:|---:|---:|---:|---:|---:|"])
+        for r in groups:
+            m = {k: s["mean"] for k, s in r["metrics"].items()}
+            sd = r["metrics"]["answer_ready"]["sd"]
+            ready = f"{m['answer_ready']:.3f} ± {sd:.3f}" if sd is not None else f"{m['answer_ready']:.3f}"
+            lines.append(f"| {r['workload']} | {r['variant']} | {r['workers']} | {ready} | "
+                         f"{m['resource_drained']:.3f} | {m['model_requests']:.1f} | {m['tool_calls']:.1f} | {m['correct']:.0%} |")
+        lines.append("")
+        modes = ("E5 original", "E5 optimized")
+        integrated = {(r["workers"], r["variant"]): r for r in groups if r["regime"] == "adaptive"}
+        teams = sorted({n for n, mode in integrated if mode in modes})
+        bars("end_to_end", teams,
+             {mode: [integrated[n, mode]["metrics"]["answer_ready"]["mean"] for n in teams] for mode in modes},
+             title="FIXTURE · Answer-ready latency by team size", ylabel="Seconds",
+             errors={mode: [integrated[n, mode]["metrics"]["answer_ready"]["sd"] or 0 for n in teams] for mode in modes})
+        fig, ax = plt.subplots(figsize=(6, 3.6), layout="constrained")
+        for mode in modes:
+            ax.plot(teams, [integrated[n, mode]["metrics"]["resource_drained"]["mean"] for n in teams],
+                    marker="o", label=mode)
+        ax.set(xticks=teams, xlabel="Logical workers", ylabel="Seconds", title="FIXTURE · Resource-drained latency")
+        ax.legend()
+        ax.grid(alpha=.25)
+        save(fig, "multi_agent_scaling")
+        protocol = [r for r in groups if r["regime"] == "matched"]
+        if protocol:
+            matched = {(r["workload"], r["variant"][0]): r["metrics"] for r in protocol}
+            names = list(dict.fromkeys(r["workload"] for r in protocol))
+            bars("model_requests", names, {c: [matched[n, c]["model_requests"]["mean"] for n in names] for c in "ABC"},
+                 title="FIXTURE · Same tools and answer, three decision protocols", ylabel="Model requests")
+            bars("model_request_latency", names, {c: [matched[n, c]["model_busy"]["mean"] for n in names] for c in "ABC"},
+                 title="FIXTURE · Busy time with scripted model delay", ylabel="Seconds")
+        ablation = [r for (n, _), r in integrated.items() if n == max(teams)]
+        bars("ablation", [r["variant"] for r in ablation],
+             {"Answer ready": [r["metrics"]["answer_ready"]["mean"] for r in ablation]},
+             title="FIXTURE · Whole-harness configurations", ylabel="Seconds")
+        paths = {mode: [r["performance"]["tool_path"]["span_seconds"] for r in fixture["trials"]
+                        if r["variant"] == mode and r["workers"] == 1 and r["performance"]["tool_path"]["span_seconds"] is not None]
+                 for mode in modes}
+        if all(paths.values()):
+            bars("critical_path", list(modes), {"Recorded tool path": [statistics.fmean(paths[m]) for m in modes],
+                                                "Total tool busy": [integrated[1, m]["metrics"]["tool_busy"]["mean"] for m in modes],
+                                                "Model request busy": [integrated[1, m]["metrics"]["model_busy"]["mean"] for m in modes],
+                                                "Planning busy": [integrated[1, m]["metrics"]["planning"]["mean"] for m in modes]},
+                 title="FIXTURE · Recorded tool path and overlapping activity", ylabel="Seconds")
+            lines += ["The tool path uses recorded dependency edges. Model, planning and tool busy times can overlap. "
+                      "Full causal links for an end-to-end critical-path breakdown are unavailable.", ""]
+
+    planner = result.get("planner")
+    if planner:
+        lines += ["## SYNTHETIC Monte Carlo crossover, adaptive sampling and deadlines", ""]
+        crossover = planner["crossover"]
+        sizes = sorted({r["rollouts"] for r in crossover})
+        fig, ax = plt.subplots(figsize=(6, 4), layout="constrained")
+        for p in sorted({r["processes"] for r in crossover}):
+            ax.loglog(sizes, [statistics.median(r["wall_seconds"] for r in crossover if r["rollouts"] == size
+                                              and r["processes"] == p) for size in sizes],
+                      marker="o", label=f"{p} warm processes" if p else "In process")
+        ax.set(xlabel="Rollouts per candidate", ylabel="Median seconds", title="SYNTHETIC · Identical Monte Carlo rollouts")
+        ax.legend()
+        ax.grid(alpha=.25, which="both")
+        save(fig, "crossover")
+        deadlines = planner["deadlines"]
+        budgets = sorted({r["budget"] for r in deadlines})
+        bars("deadlines", [f"{b * 1000:g}" for b in budgets],
+             {m: [1000 * statistics.median(r["overrun"] for r in deadlines if r["budget"] == b and r["method"] == m)
+                  for b in budgets] for m in ("original", "bounded")},
+             title="SYNTHETIC · Cold planning deadline overrun", ylabel="Median overrun (ms)")
+        lines += ["The horizontal labels are planning budgets in milliseconds.", ""]
+        selections = planner["selection"]
+        fig, ax = plt.subplots(figsize=(6, 3.6), layout="constrained")
+        for i, (gate, warm) in enumerate((g, w) for g in ("auto", "measured") for w in (False, True)):
+            points = [r for r in selections if r["gate"] == gate and r["terms"]["pool_warm"] == warm]
+            code = {"heuristic": 0, "sequential": 1, "parallel": 2}
+            ax.scatter([r["size"] * (1 + i * .06) for r in points], [code[r["backend"]] for r in points],
+                       label=f"{gate} / {'warm' if warm else 'cold'}")
+        ax.set(xscale="log", xlabel="Rollouts per candidate (slight offsets for readability)",
+               yticks=[0, 1, 2], yticklabels=["Heuristic", "In process", "Pool"],
+               title="SYNTHETIC · Planning backend decisions")
+        ax.legend()
+        save(fig, "backend_selection")
+
+    specs = result.get("speculation")
+    if specs:
+        lines += ["## SYNTHETIC speculation and budget tradeoffs", ""]
+        fig, ax = plt.subplots(figsize=(6, 4), layout="constrained")
+        for policy in dict.fromkeys(r["policy"] for r in specs["rows"]):
+            points = [r for r in specs["rows"] if r["policy"] == policy]
+            ax.scatter([r["wasted_calls_mean"] for r in points], [r["latency_mean"] for r in points], label=policy)
+        ax.set(xlabel="Mean unused physical calls", ylabel="Mean decision latency (s)",
+               title="SYNTHETIC · Speculation latency and waste")
+        ax.legend()
+        save(fig, "speculation_waste")
+    if result.get("budgets"):
+        fig, ax = plt.subplots(figsize=(6, 3.6), layout="constrained")
+        rows = result["budgets"]["rows"]
+        for policy in dict.fromkeys(r["policy"] for r in rows):
+            selected = [r for r in rows if r["policy"] == policy]
+            ax.plot([r["budget"] for r in selected], [r["completion_rate"] for r in selected], marker="o", label=policy)
+        ax.set(xlabel="Global tool budget", ylabel="Operational completion rate", ylim=(-.05, 1.05),
+               title="SYNTHETIC · Budget sensitivity")
+        ax.legend()
+        save(fig, "budget_sensitivity")
+
+    runtime = result.get("runtime")
+    if runtime:
+        lines += ["## SYNTHETIC resource contention", ""]
+        selected = [r for r in runtime if r["workload"] == "D_contention" and r["workers"] == 4]
+        caps = sorted({r["configured_capacities"]["gpu"] for r in selected})
+        times = [[r["makespan"] for r in selected if r["configured_capacities"]["gpu"] == c] for c in caps]
+        fig, (ax, other) = plt.subplots(1, 2, figsize=(8, 3.5), layout="constrained")
+        ax.plot(caps, [statistics.median(t) for t in times], marker="o")
+        other.plot(caps, [statistics.median(len(selected[0]["records"]) / x for x in t) for t in times], marker="o")
+        ax.set(ylabel="Median makespan (s)")
+        other.set(ylabel="Median completed tasks/s")
+        for axis in (ax, other):
+            axis.set(xlabel="Capacity of emulated shared service", xticks=caps)
+            axis.grid(alpha=.2)
+        fig.suptitle("SYNTHETIC · Resource concurrency")
+        save(fig, "resource_concurrency")
+    continuation = result.get("continuation", {})
+    newer = continuation.get("groups", [])
+    if newer:
+        lines += ["## FIXTURE continuation", "",
+                  "| Case | Plan | Team | Arm | Trials | Answer s ± SD | Drain s | Physical calls | Correct |",
+                  "|---|---|---:|---|---:|---:|---:|---:|---:|"]
+        for row in newer:
+            m = row["metrics"]
+            lines.append(f"| {row['regime']} | {row['workload']} | {row['workers']} | {row['variant']} "
+                         f"| {m['answer_ready']['n']} | {m['answer_ready']['mean']:.3f} ± {m['answer_ready']['sd'] or 0:.3f} "
+                         f"| {m['resource_drained']['mean']:.3f} | {m['tool_calls']['mean']:.1f} | {m['correct']['mean']:.0%} |")
+        lines.append("")
+        ready = [r for r in newer if r["regime"].startswith("readiness-")]
+        if ready:
+            delays = sorted({float(r["regime"].split("-")[1]) for r in ready})
+            lookup = {(float(r["regime"].split("-")[1]), r["variant"]): r["metrics"] for r in ready}
+            bars("publication_delay", [f"{d * 1000:g} ms" for d in delays],
+                 {label: [1000 * lookup[d, label]["crop_release"]["median"] for d in delays]
+                  for label in ("Ordered", "Dependency ready")},
+                 title="FIXTURE · Grounding finished to Zoom enqueued", ylabel="Median wait (ms)")
+            chosen = max(delays)
+            fig, axes = plt.subplots(2, 1, figsize=(8, 5), sharex=True, layout="constrained")
+            for ax, label in zip(axes, ("Ordered", "Dependency ready")):
+                trace = next(r for r in continuation["trials"] if r["regime"] == f"readiness-{chosen:g}" and r["variant"] == label)
+                tasks = trace["tool_intervals"]
+                zero = min(t["backend_start_time"] for t in tasks)
+                for i, task in enumerate(tasks):
+                    ax.barh(i, task["backend_finish_time"] - task["backend_start_time"],
+                            left=task["backend_start_time"] - zero)
+                ax.set(yticks=range(len(tasks)), yticklabels=[t["metadata"]["action_id"] for t in tasks], title=label)
+            axes[-1].set_xlabel("Seconds since first tool start")
+            fig.suptitle("FIXTURE · Actual operation intervals")
+            save(fig, "publication_timelines")
+        fast = [r for r in newer if r["regime"] == "fastpath"]
+        if fast:
+            names = list(dict.fromkeys(r["workload"] for r in fast))
+            values = {(r["workload"], r["variant"]): r["metrics"]["setup"]["median"] for r in fast}
+            bars("structural_setup", names, {arm: [1000 * values[n, arm] for n in names]
+                                            for arm in ("Current path", "Structural fast paths")},
+                 title="FIXTURE · Controller setup", ylabel="Median milliseconds")
+        cross = [r for r in newer if r["regime"].startswith("crossover-")]
+        if cross:
+            fig, axes = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
+            for ax, workers in zip(axes, (1, 4)):
+                selected = [r for r in cross if r["workers"] == workers]
+                for label in dict.fromkeys(r["variant"] for r in selected):
+                    series = sorted((float(r["regime"].split("-")[1]), r["metrics"]["answer_ready"])
+                                    for r in selected if r["variant"] == label)
+                    ax.errorbar([x for x, _ in series], [m["mean"] for _, m in series],
+                                yerr=[m["sd"] or 0 for _, m in series], marker="o", label=label)
+                ax.set(title=f"{workers} worker(s)", xlabel="Injected model delay (s)", ylabel="Answer-ready seconds")
+                ax.grid(alpha=.2)
+            axes[0].legend()
+            fig.suptitle("FIXTURE · Model-delay crossover")
+            save(fig, "model_delay_crossover")
+        integrated = [r for r in newer if r["regime"] == "integrated"]
+        if integrated:
+            cases = list(dict.fromkeys((r["workload"], r["workers"]) for r in integrated))
+            arms = list(dict.fromkeys(r["variant"] for r in integrated))
+            values = {(r["variant"], r["workload"], r["workers"]): r["metrics"]["answer_ready"] for r in integrated}
+            bars("integrated_profiles", [f"{w} / {n} worker(s)" for w, n in cases],
+                 {arm: [values[arm, w, n]["mean"] for w, n in cases] for arm in arms},
+                 errors={arm: [values[arm, w, n]["sd"] or 0 for w, n in cases] for arm in arms},
+                 title="FIXTURE · Integrated E5 profiles", ylabel="Mean answer-ready seconds")
+        for prefix, filename in (("capacity-", "service_capacity"), ("allocation", "fixed_team_allocation")):
+            selected = [r for r in newer if r["regime"].startswith(prefix)]
+            if selected:
+                bars(filename, [f"{r['regime']}\n{r['variant']}" for r in selected],
+                     {"Answer ready": [r["metrics"]["answer_ready"]["mean"] for r in selected]},
+                     title=f"FIXTURE · {filename.replace('_', ' ')}", ylabel="Seconds")
+
+    if result.get("stress"):
+        data = result["stress"]
+        fig, (left, right) = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
+        for warm in (False, True):
+            rows = [r for r in data if r["warm"] == warm and r["actors"] == 4]
+            label = "Warm" if warm else "Cold"
+            left.plot([r["nominal_ms"] for r in rows],
+                      [max(a["overrun"] for a in r["attempts"]) * 1000 for r in rows], marker="o", label=label)
+            right.plot([r["nominal_ms"] for r in rows], [r["residual"]["cpu_seconds"] for r in rows], marker="o", label=label)
+        left.set(ylabel="Maximum overshoot (ms)")
+        right.set(ylabel="Residual process CPU seconds")
+        for ax in (left, right):
+            ax.set(xlabel="Decision budget (ms)")
+            ax.legend()
+        fig.suptitle("SYNTHETIC · Four actors, shared two-process evaluator")
+        save(fig, "planning_stress")
+    if result.get("adaptive_ablation"):
+        data = result["adaptive_ablation"]
+        labels = list(dict.fromkeys(f"{r['case']} / {r['processes']}p" for r in data))
+        bars("adaptive_ablation", labels,
+             {label: [statistics.median(r["seconds"] for r in data
+                       if r["adaptive"] == adaptive and f"{r['case']} / {r['processes']}p" == key) for key in labels]
+              for label, adaptive in (("Fixed", False), ("Adaptive", True))},
+             title="SYNTHETIC · Matched rollout protocol", ylabel="Median seconds")
+        rows = result["amortization"]["rows"]
+        fig, ax = plt.subplots(figsize=(7, 4), layout="constrained")
+        for mode in dict.fromkeys(r["mode"] for r in rows):
+            group = [r for r in rows if r["mode"] == mode]
+            ax.plot([r["trial"] + 1 for r in group], [r["cumulative"] for r in group], label=mode)
+        ax.set(title="SYNTHETIC · Duration estimate calibration cost", xlabel="Repeated DAGs", ylabel="Total seconds")
+        ax.legend()
+        save(fig, "duration_amortization")
+    if result.get("uncertainty"):
+        rows = result["uncertainty"]["rows"]
+        fig, ax = plt.subplots(figsize=(7, 4), layout="constrained")
+        for label in dict.fromkeys(r["policy"] for r in rows):
+            group = [r for r in rows if r["policy"] == label]
+            ax.scatter([r["wasted_calls_mean"] for r in group], [r["latency_mean"] for r in group], label=label)
+        ax.set(title="SYNTHETIC · Speculation under outcome error", xlabel="Mean wasted calls", ylabel="Mean seconds")
+        ax.legend()
+        save(fig, "speculation_uncertainty")
+    lines += ["## REAL evidence", "", "Fresh inference was outside this controlled experiment. "
+              "An empirical real-task answer-quality versus latency figure is unavailable.", ""]
+    (out / "REPORT.md").write_text("\n".join(lines))
 
 
 # ---- figures --------------------------------------------------------------------------------

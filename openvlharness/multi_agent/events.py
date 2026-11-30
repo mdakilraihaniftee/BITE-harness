@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -46,9 +47,14 @@ class EventLog:
         self.path = path
         self.events: list[dict[str, Any]] = []
         self._lock = threading.Lock()
+        self._write_seconds = 0.0
         self.artifacts = artifacts
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("")
+
+    def activity(self) -> dict[str, Any]:
+        with self._lock:
+            return {"events": len(self.events), "write_seconds": self._write_seconds}
 
     def emit(
         self,
@@ -65,6 +71,7 @@ class EventLog:
         event_id: str | None = None,
     ) -> dict[str, Any]:
         with self._lock:
+            began = time.monotonic()
             event_id = event_id or f"evt_{uuid4().hex}"
             cleaned = payload or {}
             extracted_refs: list[str] = []
@@ -98,4 +105,5 @@ class EventLog:
             self.events.append(event)
             with self.path.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(event, ensure_ascii=False, default=str) + "\n")
+            self._write_seconds += time.monotonic() - began
             return event

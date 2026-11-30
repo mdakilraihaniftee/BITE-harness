@@ -73,6 +73,10 @@ def rollout(spec: dict, option: tuple[int, ...], rng: random.Random) -> tuple[fl
         ok[aid] = rng.random() < actions[aid]["p_ok"]
     in_use = {pool: 0 for pool in spec["capacities"]}
     slots, budget = spec["workers"], spec.get("budget")
+    reserve = spec.get("necessary_slot_reserve", 0)
+    limits = spec.get("speculative_limits", {})
+    speculative_in_use: dict[str, int] = {}
+    speculative_running: set[str] = set()
     necessary = [0]
     started: dict[str, float] = {}
     done: set[str] = set()
@@ -114,10 +118,16 @@ def rollout(spec: dict, option: tuple[int, ...], rng: random.Random) -> tuple[fl
             pool = actions[aid]["pool"]
             if in_use[pool] >= spec["capacities"][pool]:
                 continue
+            speculative = spec["branch_of"][aid] not in necessary
+            if speculative and (slots <= reserve or speculative_in_use.get(pool, 0) >= limits.get(pool, math.inf)):
+                continue
             if budget is not None and cost >= budget:
                 fail(aid)  # denied by the budget: never starts
                 continue
             in_use[pool] += 1
+            if speculative:
+                speculative_in_use[pool] = speculative_in_use.get(pool, 0) + 1
+                speculative_running.add(aid)
             slots -= 1
             cost += 1
             started[aid] = now
@@ -129,6 +139,9 @@ def rollout(spec: dict, option: tuple[int, ...], rng: random.Random) -> tuple[fl
             continue
         now, _, aid = heapq.heappop(running)
         in_use[actions[aid]["pool"]] -= 1
+        if aid in speculative_running:
+            speculative_in_use[actions[aid]["pool"]] -= 1
+            speculative_running.remove(aid)
         slots += 1
         if ok[aid]:
             done.add(aid)
@@ -139,11 +152,13 @@ def rollout(spec: dict, option: tuple[int, ...], rng: random.Random) -> tuple[fl
     return now, cost, winner is not None, len(wasted), sum(duration[a] for a in wasted)
 
 
-def run_batch(spec: dict, option: tuple[int, ...], seed: int, start: int, count: int) -> tuple:
+def run_batch(spec: dict, option: tuple[int, ...], seed: int, start: int, count: int,
+              weights: tuple[float, float] | None = None) -> tuple:
     """Rollouts [start, start+count) — the unit of work sent to a process."""
     cpu0 = time.process_time()
     n = s_t = s_t2 = s_c = s_ok = s_wc = s_ws = 0.0
     latencies = []
+    score_sum = score_squares = 0.0
     for index in range(start, start + count):
         rng = random.Random(seed * 1_000_003 + index)
         latency, cost, success, wasted_calls, wasted_seconds = rollout(spec, option, rng)
@@ -155,7 +170,12 @@ def run_batch(spec: dict, option: tuple[int, ...], seed: int, start: int, count:
         s_wc += wasted_calls
         s_ws += wasted_seconds
         latencies.append(latency)
-    return (n, s_t, s_t2, s_c, s_ok, s_wc, s_ws, tuple(latencies), time.process_time() - cpu0, os.getpid())
+        if weights is not None:
+            score = weights[0] * latency + weights[1] * cost
+            score_sum += score
+            score_squares += score * score
+    return (n, s_t, s_t2, s_c, s_ok, s_wc, s_ws, tuple(latencies), time.process_time() - cpu0,
+            os.getpid(), score_sum, score_squares)
 
 
 # ---- evaluation ------------------------------------------------------------------------------
@@ -188,6 +208,57 @@ class Evaluation:
     batches_done: int
     worker_pids: list[int] = field(default_factory=list)
     timing: dict[str, float] = field(default_factory=dict)
+    stop_reason: str | None = None
+    cancelled_batches: int = 0
+    residual_batches: int = 0
+
+
+@dataclass(frozen=True)
+class AdaptiveRollouts:
+    minimum: int = 64
+    weights: tuple[float, float] = (1.0, 0.25)
+
+
+class PlanningCosts:
+    """Bounded updates to measured rates, with short jobs protected from noisy samples."""
+
+    def __init__(self, rollout_s: float, local_s: float, ipc_s: float, startup_s: float) -> None:
+        self.rollout_s, self.local_s, self.ipc_s, self.startup_s = rollout_s, local_s, ipc_s, startup_s
+        self.sequential = PlanEvaluator(processes=0, batch_size=64)
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _update(old: float, sample: float) -> float:
+        return 0.8 * old + 0.2 * min(2 * old, max(0.5 * old, sample))
+
+    def predict(self, work: int, capacity: int, *, warm: bool, busy: bool) -> tuple[float, float | None]:
+        with self._lock:
+            compute = work * self.rollout_s
+            sequential = compute + self.local_s
+            if capacity < 2:
+                return sequential, None
+            parallel = compute / (0.75 * capacity) + self.ipc_s
+            if not warm:
+                parallel += self.startup_s
+            if busy:
+                parallel += self.ipc_s + compute / capacity
+            return sequential, parallel
+
+    def observe(self, evaluation: Evaluation, *, cold: bool) -> None:
+        completed = sum(e.rollouts for e in evaluation.estimates)
+        if completed < 64 or evaluation.stop_reason in ("deadline", "busy"):
+            return
+        with self._lock:
+            self.rollout_s = self._update(self.rollout_s, evaluation.cpu_seconds / completed)
+            if evaluation.processes == 0:
+                self.local_s = self._update(self.local_s, evaluation.wall_seconds - evaluation.cpu_seconds)
+            elif cold:
+                first = evaluation.timing.get("first_batch")
+                if first is not None:
+                    self.startup_s = self._update(self.startup_s, first)
+            else:
+                ideal_cpu = evaluation.cpu_seconds / (0.75 * evaluation.processes)
+                self.ipc_s = self._update(self.ipc_s, evaluation.wall_seconds - ideal_cpu)
 
 
 class PlanEvaluator:
@@ -209,6 +280,9 @@ class PlanEvaluator:
         self.on_start = on_start
         self._pool: ProcessPoolExecutor | None = None
         self._lock = threading.Lock()
+        self._admission = threading.Lock()
+        self._residual: set = set()
+        self._reaped_residual = {"batches": 0, "completed_batches": 0, "cpu_seconds": 0.0}
         self.startup_seconds = 0.0
         self.starts = 0
         self.restarts = 0
@@ -216,6 +290,10 @@ class PlanEvaluator:
     @property
     def started(self) -> bool:
         return self._pool is not None
+
+    @property
+    def busy(self) -> bool:
+        return self._admission.locked() or any(not f.done() for f in tuple(self._residual))
 
     @classmethod
     def shared(cls, processes: int) -> "PlanEvaluator":
@@ -233,7 +311,7 @@ class PlanEvaluator:
                 evaluator.shutdown()
             cls._shared.clear()
 
-    def start(self) -> float:
+    def start(self, *, warm: bool = True) -> float:
         """Create the pool and make every worker import this module (cold start), once."""
         if self.processes <= 0:
             return 0.0
@@ -244,7 +322,12 @@ class PlanEvaluator:
             context = multiprocessing.get_context(self.start_method)
             pool = ProcessPoolExecutor(max_workers=self.processes, mp_context=context)
             # Touch every worker so later timings measure warm execution only.
-            list(pool.map(_warm, range(self.processes * 2)))
+            try:
+                if warm:
+                    list(pool.map(_warm, range(self.processes * 2)))
+            except BaseException:
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
             self._pool = pool
             self.startup_seconds = time.perf_counter() - began
             self.starts += 1
@@ -255,11 +338,35 @@ class PlanEvaluator:
                 pass
         return self.startup_seconds
 
-    def shutdown(self) -> None:
-        with self._lock:
-            pool, self._pool = self._pool, None
-        if pool is not None:
-            pool.shutdown(wait=True, cancel_futures=True)
+    def shutdown(self) -> dict[str, float | int]:
+        with self._admission:
+            with self._lock:
+                pool, self._pool = self._pool, None
+            if pool is not None:
+                pool.shutdown(wait=True, cancel_futures=True)
+            return self._drain_locked()
+
+    def drain_residual(self) -> dict[str, float | int]:
+        """Join detached batches and report their sampled CPU work before releasing the run."""
+        with self._admission:
+            return self._drain_locked()
+
+    def _reap_completed(self) -> None:
+        finished = {future for future in self._residual if future.done()}
+        self._residual.difference_update(finished)
+        self._reaped_residual["batches"] += len(finished)
+        for future in finished:
+            if not future.cancelled() and future.exception() is None:
+                self._reaped_residual["completed_batches"] += 1
+                self._reaped_residual["cpu_seconds"] += future.result()[8]
+
+    def _drain_locked(self) -> dict[str, float | int]:
+        began = time.perf_counter()
+        wait([future for future in self._residual if not future.done()])
+        self._reap_completed()
+        counts = self._reaped_residual
+        self._reaped_residual = {"batches": 0, "completed_batches": 0, "cpu_seconds": 0.0}
+        return {**counts, "drain_seconds": time.perf_counter() - began}
 
     def __enter__(self) -> "PlanEvaluator":
         return self
@@ -268,8 +375,11 @@ class PlanEvaluator:
         self.shutdown()
 
     def evaluate(self, candidates: list[tuple[dict, tuple[int, ...]]], rollouts: int, seed: int,
-                 time_budget: float | None = None) -> Evaluation:
+                 time_budget: float | None = None, *, bounded: bool = False,
+                 adaptive: AdaptiveRollouts | None = None) -> Evaluation:
         """Estimate every (spec, option) candidate with the same ``rollouts`` seeds."""
+        if bounded or adaptive:
+            return self._evaluate_bounded(candidates, rollouts, seed, time_budget, adaptive)
         began = time.perf_counter()
         units = []
         for start in range(0, rollouts, self.batch_size):  # round-robin: partial results cover every candidate
@@ -308,8 +418,133 @@ class PlanEvaluator:
                      for index in range(len(candidates))]
         timing["aggregate"] = time.perf_counter() - t_agg
         cpu = sum(r[8] for r in results.values())
-        return Evaluation(estimates, len(results) == len(units), time.perf_counter() - began, cpu,
-                          self.processes, len(units), len(results), sorted({r[9] for r in results.values()}), timing)
+        complete = len(results) == len(units)
+        return Evaluation(estimates, complete, time.perf_counter() - began, cpu, self.processes,
+                          len(units), len(results), sorted({r[9] for r in results.values()}), timing,
+                          "maximum_rollouts" if complete else "deadline" if time_budget is not None else "incomplete",
+                          timing.pop("cancelled_batches", 0), timing.pop("residual_batches", 0))
+
+    def _evaluate_bounded(self, candidates, rollouts, seed, time_budget, adaptive) -> Evaluation:
+        began = time.perf_counter()
+        deadline = began + time_budget if time_budget is not None else math.inf
+        if not self._admission.acquire(blocking=False):
+            return Evaluation([], False, time.perf_counter() - began, 0.0, self.processes, 0, 0, stop_reason="busy")
+        try:
+            self._reap_completed()
+            if not candidates or self._residual:
+                return Evaluation([], False, time.perf_counter() - began, 0.0, self.processes, 0, 0,
+                                  stop_reason="busy" if candidates else "no_candidates")
+            return self._sample(candidates, rollouts, seed, began, deadline, adaptive)
+        finally:
+            self._admission.release()
+
+    def _sample(self, candidates, rollouts, seed, began, deadline, adaptive) -> Evaluation:
+        cap = len(candidates)
+        timing: dict[str, float] = {}
+        weights = adaptive.weights if adaptive else None
+        minimum = min(rollouts, adaptive.minimum) if adaptive else rollouts
+        batch = min(self.batch_size, 32) if adaptive else self.batch_size
+        parts: list[list[tuple]] = [[] for _ in candidates]
+        scores = [(0.0, 0.0)] * cap
+        done = cancelled = residual = attempted = 0
+        cpu, pids = 0.0, set()
+        stopping = "maximum_rollouts"
+        # Fixed work gets one bounded submission stream. Adaptive work has equal-size rounds.
+        rounds = range(0, rollouts, batch) if adaptive else (0,)
+        for offset in rounds:
+            end = min(offset + batch, rollouts) if adaptive else rollouts
+            units = [(i, start, min(batch, end - start)) for start in range(offset, end, batch) for i in range(cap)]
+            attempted += len(units)
+            results, dropped, detached, reason = self._sample_round(
+                candidates, units, seed, weights, began, deadline, timing)
+            cancelled += dropped
+            residual += detached
+            cpu += sum(r[8] for r in results.values())
+            pids.update(r[9] for r in results.values())
+            for start in range(offset, end, batch):
+                if not all((i, start) in results for i in range(cap)):
+                    break
+                done += min(batch, end - start)
+                for i, candidate_parts in enumerate(parts):
+                    part = results[i, start]
+                    candidate_parts.append(part)
+                    scores[i] = scores[i][0] + part[10], scores[i][1] + part[11]
+            timing["completed_batches"] = timing.get("completed_batches", 0) + len(results)
+            if reason:
+                stopping = reason
+                break
+            if adaptive and done >= minimum and done < rollouts and _stable(scores, done):
+                stopping = "stable_ranking"
+                break
+        before = time.perf_counter()
+        estimates = [_combine(i, p) for i, p in enumerate(parts)]
+        timing["aggregate"] = time.perf_counter() - before
+        elapsed = time.perf_counter() - began
+        timing["overrun"] = max(0.0, began + elapsed - deadline)
+        return Evaluation(estimates, done == rollouts or stopping == "stable_ranking", elapsed, cpu,
+                          self.processes, attempted, int(timing.pop("completed_batches", 0)), sorted(pids),
+                          timing, stopping, cancelled, residual)
+
+    def _sample_round(self, candidates, units, seed, weights, began, deadline, timing):
+        results = {}
+        if self.processes == 0:
+            for index, start, count in units:
+                if time.perf_counter() >= deadline:
+                    return results, 0, 0, "deadline"
+                results[index, start] = run_batch(*candidates[index], seed, start, count, weights)
+            return results, 0, 0, None
+        for attempt in range(2):
+            inflight = {}
+            detached = cancelled = 0
+            try:
+                pending = iter(u for u in units if u[:2] not in results)
+                if time.perf_counter() < deadline:
+                    self.start(warm=False)
+                while time.perf_counter() < deadline:
+                    while len(inflight) < self.processes and time.perf_counter() < deadline:
+                        unit = next(pending, None)
+                        if unit is None:
+                            break
+                        i, start, count = unit
+                        inflight[self._pool.submit(run_batch, *candidates[i], seed, start, count, weights)] = (i, start)
+                    if not inflight:
+                        break
+                    remaining = deadline - time.perf_counter()
+                    finished, _ = wait(inflight, timeout=None if deadline == math.inf else max(0, remaining),
+                                       return_when=FIRST_COMPLETED)
+                    for future in finished:
+                        key = inflight.pop(future)
+                        results[key] = future.result()
+                        timing.setdefault("first_batch", time.perf_counter() - began)
+            except BrokenProcessPool:
+                self.restarts += 1
+                with self._lock:
+                    broken, self._pool = self._pool, None
+                if broken is not None:
+                    broken.shutdown(wait=False, cancel_futures=True)
+                if attempt == 0 and time.perf_counter() < deadline:
+                    continue
+                return results, 0, 0, "worker_failure"
+            finally:
+                retained = set()
+                for future in inflight:
+                    if future.cancel():
+                        cancelled += 1
+                    else:
+                        retained.add(future)
+                detached = len(retained)
+                self._residual.update(retained)
+            return results, cancelled, detached, None if len(results) == len(units) else "deadline"
+
+
+def _stable(scores: list[tuple[float, float]], n: int) -> bool:
+    """Conservative marginal score separation, used as a repeated-look heuristic."""
+    means = [total / n for total, _ in scores]
+    widths = [2.5 * math.sqrt(max(0, squares / n - mean * mean) / n)
+              for (_, squares), mean in zip(scores, means)]
+    best = min(range(len(scores)), key=means.__getitem__)
+    return all(means[i] - widths[i] > means[best] + widths[best] + 0.005
+               for i in range(len(scores)) if i != best)
 
 
 def _run_pool_impl(self, units, candidates, seed, results, timing, began, time_budget) -> None:
@@ -343,7 +578,11 @@ def _run_pool_impl(self, units, candidates, seed, results, timing, began, time_b
                     submit_next()
     finally:
         for future in in_flight:  # over the time budget: queued batches are dropped
-            future.cancel()
+            if future.cancel():
+                timing["cancelled_batches"] = timing.get("cancelled_batches", 0) + 1
+            else:
+                self._residual.add(future)
+                timing["residual_batches"] = timing.get("residual_batches", 0) + 1
 
 
 PlanEvaluator._run_pool = _run_pool_impl

@@ -214,6 +214,11 @@ selected run. Click a tool step to inspect its actual input, output and geometry
 Use replay to inspect earlier positions. Completed and failed runs are recordings;
 opening a failed run does not restart the investigation.
 
+Course Phase 2 adds recorded E5 comparisons, answer and drain markers, and
+expandable planning and speculation decisions to these views. Set
+`STUDIO_EXPERIMENTS_DIR` to a completed performance experiment directory to show
+its comparisons. The timeline highlights tool paths using declared dependencies.
+
 ## Verification and experiments
 
 These verification commands are CPU-only and do not start GPU services or make
@@ -248,6 +253,7 @@ python scripts/parsec.py actions-bench      # identical declared plan, E0/E1/E2
 python scripts/parsec.py spec-bench          # latency, waste and budget tradeoffs
 python scripts/parsec.py compare --set whole
 python scripts/parsec.py matrix             # worker/memory/peer configuration matrix
+python scripts/parsec.py performance --quick # controlled Course Phase 2 comparison
 
 # Reproduce report figures from the checked-in measurements; no new experiment.
 python scripts/parsec.py figures --out outputs/report_figures
@@ -258,6 +264,18 @@ An explicitly supplied `--results PATH` selects another recorded result set for
 figure generation. `STUDIO_EXPERIMENTS_DIR` selects another set in Studio.
 Optional browser-audit scripts require Chrome and their named local recordings;
 the standard verifier does not depend on those historical recordings.
+
+The [Course Phase 2 report](docs/PERFORMANCE_OPTIMIZATION.md) covers the measured
+baseline, planner calibration, action-plan comparison, and regression checks.
+The shared Python runners accept `--performance-profile baseline|optimized`
+alongside `--tool-scheduler e5`. Plan guidance and physical service pool
+overrides are independently configurable in the run YAML.
+
+The continuation adds the explicit `further` profile and the
+`readiness`, `fastpath`, `stress`, `adaptive`, `uncertainty`, and
+`crossover` sections to `parsec.py performance`. Use
+`verify_parsec.sh --full --resume OUTPUT_DIR` to resume verification with an
+identical source, configuration, and environment.
 
 ## Results and interpretation
 

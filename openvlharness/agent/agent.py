@@ -306,7 +306,7 @@ class MainAgent:
                     raise
             if isinstance(response, dict) and isinstance(response.get("usage"), dict):
                 _accumulate(usage, response["usage"])
-            text, calls, original = adapter.parse(response, index)
+            text, calls, original = self._parse_model_response(adapter, response, index)
             if observer is not None:
                 observer.model_response(calls, not calls and adapter.final_answer(text))
             turn = self._turn(index, text, calls)
@@ -387,8 +387,8 @@ class MainAgent:
                         seed=seed,
                         capture=capture,
                     )
-                    text, calls, original = adapter.parse(
-                        response, index + 1, phase="final_text_only"
+                    text, calls, original = self._parse_model_response(
+                        adapter, response, index + 1, phase="final_text_only"
                     )
                     if observer is not None:
                         observer.model_response(
@@ -428,6 +428,13 @@ class MainAgent:
                 adapter.encode_message({"role": "assistant", "content": text})
             )
         return self.limit_msg
+
+    def _parse_model_response(self, adapter, response, iteration, **kwargs):
+        began = time.monotonic()
+        parsed = adapter.parse(response, iteration, **kwargs)
+        self._emit("MODEL_RESPONSE_PARSED", {"iteration": iteration, "seconds": time.monotonic() - began},
+                   summary="Parsed model response.")
+        return parsed
 
     def _observed_request(self, meta, request, *args, **kwargs):
         """Run one model request, emitting public request/response boundaries.

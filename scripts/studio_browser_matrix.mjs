@@ -309,6 +309,58 @@ if (args.parsec) {
   check("comparison lists recorded experiments with evidence labels", compare.some((o) => o.startsWith("[FIXTURE]")) && compare.some((o) => o.startsWith("[SYNTHETIC]")) && compare.some((o) => o.startsWith("[REAL]")));
   check("comparison: E0/E1/E2 on the same plan, labelled FIXTURE", cmp.bars === 3 && cmp.tag === "FIXTURE" && cmp.text.includes("nothing is executed"));
   await panelShot("parsec-13-comparison");
+  if (args.continuation) {
+    await open(args.continuation, {theme: "dark", technical: false});
+    await waitFor(`document.querySelectorAll('#parsec-view .pv-task').length >= 4`, 15000);
+    const recorded = await evaluate(`(() => { const m = window.StudioParsec.buildModel(visibleEvents());
+      const child = m.tasks.find((t) => t.releaseKind === 'validated_coordinates');
+      const ground = m.tasks.find((t) => t.action === 'g');
+      return {child: child?.id, early: child?.start < ground?.observationCommit}; })()`);
+    check("dependency-ready crop started before grounding became an observation", recorded.early === true);
+    if (recorded.child) {
+      await evaluate(`document.querySelector('#parsec-view .pv-task[data-task="${recorded.child}"]').dispatchEvent(
+        new MouseEvent('click', {bubbles: true})); true`);
+      await frames();
+      check("dependency detail distinguishes a valid coordinate from an observation",
+        await evaluate(`document.querySelector('.pv-detail')?.textContent.includes('Validated coordinates')
+           && document.querySelector('.pv-detail')?.textContent.includes('Observation committed')`));
+      await panelShot("continuation-01-dependency-ready-dark");
+    }
+    await tab("plans"); await frames();
+    check("plan detail reports the recorded execution path",
+      await evaluate(`document.querySelector('.pv-execution-path')?.textContent.includes('Parallel DAG')`));
+    await panelShot("continuation-02-execution-path-dark");
+    await tab("compare"); await frames();
+    check("replay exposes compatible readiness comparisons",
+      await waitFor(`[...document.querySelectorAll('.pv-select option')].some((option) => option.textContent.includes('readiness'))`));
+    await panelShot("continuation-03-readiness-comparison");
+  }
+  if (args.performance) {
+    const recorded = await evaluate(`(() => { const sel = document.querySelector('#parsec-view .pv-select');
+      const index = [...sel.options].findIndex((o) => o.textContent.includes('Baseline and optimized E5'));
+      if (index < 0) return false;
+      sel.value = String(index); sel.dispatchEvent(new Event('change')); return true; })()`);
+    await frames();
+    check("performance comparison shows the recorded original and optimized E5", recorded && await evaluate(`
+      document.querySelector('.pv-comparison-deltas')?.textContent.includes('Resources drained')
+      && document.querySelector('#parsec-view .pv-bar-row:last-child').textContent.includes('E5 optimized')`));
+    await panelShot("performance-01-comparison-light");
+    await open(args.performance, {theme: "dark", technical: false});
+    await waitFor(`document.querySelector('.pv-run-boundaries')`);
+    check("performance timeline distinguishes answer and drain", await evaluate(`
+      document.querySelector('.pv-run-boundaries')?.textContent.includes('resources drained')`));
+    await evaluate(`document.querySelector('.pv-check input').click(); true`);
+    await frames(); await panelShot("performance-02-critical-path-dark");
+    await tab("plans"); await frames();
+    const opened = await evaluate(`(() => { let found = 0; for (const selector of ['.pv-planning-inspector', '.pv-speculation-inspector']) {
+      const inspector = document.querySelector(selector); if (inspector) { inspector.open = true; found++; }
+      } return found; })()`);
+    check("performance inspectors expose predictions and recorded decisions", opened === 2 && await evaluate(`
+      document.querySelector('.pv-planning-inspector').textContent.includes('rollouts/candidate')
+      && document.querySelector('.pv-speculation-inspector').textContent.includes('remaining tool budget')`));
+    await frames(); await panelShot("performance-03-planning-and-speculation-dark");
+    await tab("budget"); await frames(); await panelShot("performance-04-resources-dark");
+  }
 
   // 8. Themes.
   await open(PAR, {theme: "dark", technical: false});

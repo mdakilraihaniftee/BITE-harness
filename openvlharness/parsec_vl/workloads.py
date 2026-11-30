@@ -134,9 +134,15 @@ WORKLOADS: dict[str, Callable[[], tuple[list[Task], dict[str, int]]]] = {
 }
 
 
-def run_workload(name: str, policy: str, workers: int, *, budget: int | None = None) -> dict[str, Any]:
+def run_workload(name: str, policy: str, workers: int, *, budget: int | None = None,
+                 capacities_override: dict[str, int] | None = None,
+                 duration_estimates: dict[tuple[str, str], float] | None = None) -> dict[str, Any]:
     """Build a fresh copy of the workload, run it to completion, return the measured summary."""
     tasks, capacities = WORKLOADS[name]()
+    capacities.update(capacities_override or {})
+    if duration_estimates:
+        for task in tasks:
+            task.estimated_cost = duration_estimates.get((task.resource_type, task.operation), task.estimated_cost)
     ledger = BudgetAdapter.with_limit(budget if budget is not None else len(tasks))
     with Scheduler(policy=policy, workers=workers, capacities=capacities, budget=ledger, run_id=f"bench_{name}") as scheduler:
         scheduler.submit(tasks)

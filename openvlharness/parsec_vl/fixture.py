@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import re
+import threading
 import time
 from io import BytesIO
 from pathlib import Path
@@ -63,6 +64,8 @@ FALLBACK_PLAN = {
     "rationale": "Try OCR on the full image; if unreadable, zoom into the sign.",
 }
 PLANS = {"parallel": PARALLEL_PLAN, "fallback": FALLBACK_PLAN}
+PLANS["chain"] = {"objective": "Read the sign.", "actions": PARALLEL_PLAN["actions"][1:]}
+PLANS["declared_single"] = {"objective": "Read the sign.", "actions": PARALLEL_PLAN["actions"][:1]}
 
 
 def create_sign_scene(path: Path, readable: bool = False) -> Path:
@@ -82,16 +85,18 @@ def create_sign_scene(path: Path, readable: bool = False) -> Path:
 class FixtureOCRClient:
     """Declared OCR rule (see module docstring); records each call's interval."""
 
-    def __init__(self, delay: float = 0.0, log: list | None = None) -> None:
+    def __init__(self, delay: float = 0.0, log: list | None = None, original_delay: float | None = None) -> None:
         self.delay = delay
         self.log = log if log is not None else []
+        self.original_delay = original_delay
 
     def execute(self, tool_name, args, *, tool_call_id):
         began = time.monotonic()
-        if self.delay:
-            time.sleep(self.delay)
         data = args.get("image_base64") or ""
         image = Image.open(BytesIO(base64.b64decode(data.split(",", 1)[-1]))).convert("RGB")
+        delay = self.original_delay if image.size == (640, 400) and self.original_delay is not None else self.delay
+        if delay:
+            time.sleep(delay)
         pixels = np.asarray(image, dtype=np.int32)
         sign = (np.abs(pixels - np.array(SIGN_RGB)).sum(axis=2) < 60).mean()
         text = SIGN_TEXT if sign >= READABLE_FRACTION else ""
@@ -139,6 +144,8 @@ class PlanPolicy(ScriptedPolicy):
                 return _answer(found[-1].strip())
             refs = re.findall(r"refer to (?:it )?as (tool_generated_image_\d+)", seen)
             boxes = re.findall(r'"bbox_2d": \[(\d+), (\d+), (\d+), (\d+)\]', seen)
+            if self.plan == "chain":
+                step += 1  # this workload starts at grounding
             if step == 0:
                 return _response("Read the sign.", ("OCR_Tool", {"image_id": "input_image_1"}), step)
             if step == 1:
@@ -148,6 +155,8 @@ class PlanPolicy(ScriptedPolicy):
             if step == 3 and refs:
                 return _response("Read the crop.", ("OCR_Tool", {"image_id": refs[-1]}), step)
             return _answer("unreadable", "The sign could not be read.")
+        if self.plan == "single" and step == 0:
+            return _response("Read the sign.", ("OCR_Tool", {"image_id": "input_image_1"}), step)
         if step == 0:
             return _response("Read the sign with a plan.", ("Execute_Action_Plan", PLANS[self.plan]), step)
         return _answer(found[-1].strip()) if found else _answer("unreadable", "The sign could not be read.")
@@ -157,23 +166,37 @@ class PlanAgentBuilder:
     """AgentFactory builder for the plan fixture; records tool intervals in ``self.log``."""
 
     def __init__(self, image_path: Path, *, plan: str = "fallback", legacy: bool = False, tool_delay: float = 0.0,
-                 ocr_delay: float | None = None) -> None:
+                 ocr_delay: float | None = None, model_delay: float = 0.0,
+                 original_ocr_delay: float | None = None, model_capacity: int | None = None) -> None:
         self.image_path, self.plan, self.legacy = image_path, plan, legacy
         self.tool_delay = tool_delay
         self.ocr_delay = tool_delay if ocr_delay is None else ocr_delay
+        self.model_delay = model_delay
+        self.original_ocr_delay = original_ocr_delay
+        self.model_slots = threading.BoundedSemaphore(model_capacity) if model_capacity else None
+        self.model_waits: list[float] = []
         self.log: list[dict[str, Any]] = []
         self.policies: dict[str, PlanPolicy] = {}
 
     def __call__(self, _config, actor_id, tool_access):
-        policy = PlanPolicy(actor_id, self.plan, self.legacy)
+        policy = PlanPolicy(actor_id, self.plan, self.legacy, self.model_delay)
         self.policies[actor_id] = policy
         from ..services.models import ModelAdapter
 
+        def requester(payload):
+            if self.model_slots is None:
+                return policy(payload)
+            queued = time.monotonic()
+            with self.model_slots:
+                self.model_waits.append(time.monotonic() - queued)
+                return policy(payload)
+
         adapter = ModelAdapter({"alias": "qwen3-vl-8b-instruct", "base": "http://fixture.invalid/v1", "max_tokens": 1024},
-                               requester=policy)
+                               requester=requester)
         tools = {}
         if tool_access:
-            tools["OCR_Tool"] = ocr.Capability(backend="ocr", client_config={}, client=FixtureOCRClient(self.ocr_delay, self.log))
+            tools["OCR_Tool"] = ocr.Capability(backend="ocr", client_config={},
+                                               client=FixtureOCRClient(self.ocr_delay, self.log, self.original_ocr_delay))
             tools["Visual_Grounding_Tool"] = grounding.Capability(
                 backend="sam3_segment", client_config={}, client=_Timed(PixelDetectorClient(self.tool_delay), "grounding", self.log))
             tools["Zoom_In_Tool"] = zoom.Capability(
@@ -204,7 +227,10 @@ def run_plan_fixture(output_dir: Path, *, policy: str = "e5", workers: int = 2, 
                      memory: bool = True, peer: bool = False, planning_processes: int = 2, rollouts: int = 400,
                      global_tool_calls: int | None = None, capacities: dict | None = None, mode: str = "concurrent",
                      reference: bool = False, planning: dict | None = None, plan_dispatch: str | None = None,
-                     planning_config: dict | None = None, readable: bool = False, scheduler_workers: int | None = None):
+                     planning_config: dict | None = None, readable: bool = False, scheduler_workers: int | None = None,
+                     model_delay: float = 0.0, ocr_delay: float | None = None,
+                     duration_feedback: bool = False, active_workers: int | None = None,
+                     original_ocr_delay: float | None = None, model_capacity: int | None = None):
     """One whole multi-agent run of the sign task (deterministic; no model)."""
     import json
     from datetime import UTC, datetime
@@ -216,10 +242,13 @@ def run_plan_fixture(output_dir: Path, *, policy: str = "e5", workers: int = 2, 
     output_dir.mkdir(parents=True, exist_ok=True)
     scene = create_sign_scene(output_dir / ("sign_scene_readable.png" if readable else "sign_scene.png"), readable=readable)
     legacy = policy in ("off", "e0", "e1", "e2") if legacy is None else legacy
-    builder = PlanAgentBuilder(scene, plan=plan, legacy=legacy, tool_delay=tool_delay)
+    builder = PlanAgentBuilder(scene, plan=plan, legacy=legacy, tool_delay=tool_delay, model_delay=model_delay,
+                               ocr_delay=ocr_delay, original_ocr_delay=original_ocr_delay, model_capacity=model_capacity)
     config = fixture_config(output_dir, workers=workers, memory=memory, peer=peer, mode=mode, estimate_updates=False)
     config["workers"]["overrides"] = {}
     config["workers"]["default"]["tool_calls"] = 8
+    if active_workers is not None:
+        config["execution"]["max_concurrent_workers"] = active_workers
     if global_tool_calls is not None:
         config["budget"]["global_tool_calls"] = global_tool_calls
     config = apply_run_options(config, tool_scheduler=policy, planning_processes=planning_processes,
@@ -227,6 +256,8 @@ def run_plan_fixture(output_dir: Path, *, policy: str = "e5", workers: int = 2, 
     config["execution"]["planning"]["rollouts"] = rollouts
     config["execution"]["planning"].update(planning or {})
     config["execution"]["planning"].update(planning_config or {})
+    if duration_feedback:
+        config["execution"]["scheduler"]["duration_feedback"] = True
     if plan_dispatch:
         config["execution"]["scheduler"]["plan_dispatch"] = plan_dispatch
     if capacities:

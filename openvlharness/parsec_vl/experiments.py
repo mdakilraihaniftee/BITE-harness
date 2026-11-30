@@ -233,6 +233,12 @@ SCENARIOS: dict[str, dict[str, Any]] = {
     "E_small_budget": {"p_primary": 0.3, "believed": 0.3, "alts": 2, "primary_s": 0.12, "budget": 4, "alt_ok": 0.5,
                        "about": "budget 4: primary (1) + one alternative (3); two alternatives cannot both be afforded"},
 }
+PERFORMANCE_SCENARIOS = {
+    "F_residual": {"p_primary": 1.0, "believed": 0.2, "alts": 1, "budget": 20, "primary_duration_override": 0.02,
+                   "about": "fast successful primary with a longer unnecessary alternative"},
+    "G_serial": {"p_primary": 0.5, "believed": 0.5, "alts": 1, "budget": 20,
+                 "workers": 1, "about": "one scheduler slot and therefore no tool overlap"},
+}
 DURATIONS = {"OCR_Tool": 0.1, "Visual_Grounding_Tool": 0.2, "Zoom_In_Tool": 0.04, "Depth_Estimation_Tool": 0.15}
 
 
@@ -253,7 +259,9 @@ def _scenario_outcomes(conf: dict, plan: ActionPlan, rng: random.Random) -> dict
     outcomes = {}
     for branch in plan.branches:
         for action in branch.actions:
-            seconds = DURATIONS[action.tool] * math.exp(0.25 * rng.gauss(0, 1))
+            nominal = (conf.get("primary_duration_override", DURATIONS[action.tool])
+                       if branch.name == "primary" and action.action_id == branch.goal else DURATIONS[action.tool])
+            seconds = nominal * math.exp(0.25 * rng.gauss(0, 1))
             if action.action_id == branch.goal:
                 p = conf["p_primary"] if branch.name == "primary" else conf.get("alt_ok", 0.9)
             else:
@@ -270,7 +278,7 @@ def speculation(trials: int, policies: list[tuple[str, dict]], processes: int = 
     evaluator.start()
     caps = {"ocr": 1, "gpu": 1, "cpu": 4, **(capacities or {})}
     rows, raw_trials = [], []
-    cases = [(name, dict(SCENARIOS[name])) for name in scenarios or list(SCENARIOS)]
+    cases = [(name, dict((SCENARIOS | PERFORMANCE_SCENARIOS)[name])) for name in scenarios or list(SCENARIOS)]
     if budgets:
         cases = [(name, {**conf, "budget": b}) for name, conf in cases for b in budgets]
     for name, conf in cases:
@@ -287,18 +295,21 @@ def speculation(trials: int, policies: list[tuple[str, dict]], processes: int = 
                 mode = overrides.get("mode", "e3")
                 capacities = dict(caps)
                 selective = mode == "e5"  # same protections the orchestrator applies for E5
-                scheduler = Scheduler(policy="e2", workers=4, capacities=capacities, budget=ledger,
+                scheduler = Scheduler(policy="e2", workers=conf.get("workers", 4), capacities=capacities, budget=ledger,
                                       speculative_limits={p: max(1, c - 1) for p, c in capacities.items()} if selective else None,
-                                      necessary_slot_reserve=1 if selective else 0)
+                                      necessary_slot_reserve=1 if selective and conf.get("workers", 4) > 1 else 0)
                 config = PlanningConfig.for_mode(mode, plan_selection=False, rollouts=overrides.get("rollouts", 300),
                                                  planning_time_budget=0.25,
                                                  max_speculative_branches=overrides.get("k", 1),
-                                                 speculative_budget_limit=overrides.get("spec_limit", 6))
+                                                 speculative_budget_limit=overrides.get("spec_limit", 6),
+                                                 **overrides.get("planning", {}))
                 executor = PlanExecutor(scheduler, SyntheticRuntime(draw_sets[trial], POOLS, believed), config,
                                         agent_id="agent", model=believed, budget=ledger.manager,
                                         evaluator=evaluator if mode == "e5" else None)
+                decision_began = time.perf_counter()
                 report = executor.execute(plan)
                 settled = executor.settle()
+                drain_latency = time.perf_counter() - decision_began
                 records = scheduler.records()
                 scheduler.shutdown()
                 latency.append(report["decision_latency_s"])
@@ -311,6 +322,7 @@ def speculation(trials: int, policies: list[tuple[str, dict]], processes: int = 
                 spec_calls.append(report["speculative_tool_calls"])
                 raw_trials.append({"scenario": name, "policy": label, "trial": trial, "seed": seed,
                                    "budget": conf["budget"], "latency": report["decision_latency_s"],
+                                   "resource_drained_latency": drain_latency, "decision": report["decision"],
                                    "tool_calls": cost[-1], "wasted_calls": settled["wasted_calls"],
                                    "wasted_seconds": settled["wasted_seconds"], "satisfied": report["satisfied"],
                                    "planning_seconds": planning[-1], "outcomes": draw_sets[trial],

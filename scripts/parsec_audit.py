@@ -325,20 +325,97 @@ def measurement_report(out):
 
 
 class Runner:
-    def __init__(self, kind):
+    def __init__(self, kind, *, resume=None, max_stages=None, tier=None):
         parent = ROOT / "outputs/parsec_vl" / ("verification" if kind == "verify" else "advisor_demo")
         parent.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ_")
-        self.out = Path(tempfile.mkdtemp(prefix=stamp, dir=parent))
+        self.out = Path(resume).resolve() if resume else Path(tempfile.mkdtemp(prefix=stamp, dir=parent))
         self.steps = []
+        self.previous = {}
+        self.history = []
+        self.reuse_prefix = True
+        self.maximum = max_stages
+        self.executed = 0
         self.env = {**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
-                    "MPLCONFIGDIR": str(self.out / "matplotlib")}
-        write(self.out / "environment.json", environment())
+                    "MPLCONFIGDIR": str(self.out / "matplotlib"), "PYTHONPATH": str(ROOT)}
+        observed = environment()
+        self.identity = None
+        if tier:
+            from package_submission import submission_files
+
+            def digest(value):
+                return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+            files = {p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                     for p in submission_files(ROOT)}
+            distributions = sorted((d.metadata["Name"], d.version) for d in importlib.metadata.distributions()
+                                   if d.metadata.get("Name"))
+            env_inputs = {k: self.env.get(k) for k in ("PATH", "PYTHONPATH", "PYTEST_ADDOPTS", "OMP_NUM_THREADS",
+                                                       "OPENBLAS_NUM_THREADS", "PYTHONHASHSEED")}
+            self.identity = {
+                "source_hash": digest(files),
+                "configuration_hash": digest({k: v for k, v in files.items() if k.startswith(("configs/", "examples/"))}),
+                "environment_identity": digest({
+                    **{k: v for k, v in observed.items() if k not in ("date_utc", "working_tree", "branch", "commit")},
+                    "packages": distributions, "environment_inputs": env_inputs,
+                }),
+                "tier": tier,
+            }
+        if resume:
+            if self.out.parent != parent.resolve() or not (self.out / "summary.json").is_file():
+                raise ValueError("Resume requires an existing verification output directory in this checkout")
+            previous = read(self.out / "summary.json")
+            if previous.get("identity") != self.identity:
+                raise ValueError("Verification identity changed; use a fresh run")
+            self.previous = {step["check"]: step for step in previous["steps"]}
+            self.history = previous.get("history", [])
+        else:
+            write(self.out / "environment.json", observed)
         print(f"Artifacts: {self.out.relative_to(ROOT)}", flush=True)
 
+    def _files(self):
+        return {p.relative_to(self.out).as_posix(): (p.stat().st_size, p.stat().st_mtime_ns)
+                for p in self.out.rglob("*") if p.is_file() and "matplotlib" not in p.relative_to(self.out).parts
+                and p.name not in ("summary.json", "SUMMARY.md", "summary.tmp")}
+
+    def _stage(self, label, command):
+        key = {"stage_id": label.lower().replace(" ", "-"), "check": label, "command": command, **(self.identity or {})}
+        old = self.previous.get(label)
+        if self.reuse_prefix and old and all(old.get(k) == v for k, v in key.items()) and old["status"] == "PASS" and all(
+            (self.out / path).is_file() and hashlib.sha256((self.out / path).read_bytes()).hexdigest() == digest
+            for path, digest in old.get("artifact_hashes", {}).items()
+        ):
+            self.steps.append(old)
+            print(f"{label} … PASS (verified reuse)", flush=True)
+            return None
+        if old and old["status"] != "NOT RUN":
+            self.history.append(old)
+        self.reuse_prefix = False
+        if self.maximum is not None and self.executed >= self.maximum:
+            self.steps.append({**key, "status": "NOT RUN"})
+            self.save()
+            return None
+        self.executed += 1
+        step = {**key, "status": "INTERRUPTED", "start_time": datetime.now(timezone.utc).isoformat()}
+        self.steps.append(step)
+        self.save()
+        return step
+
+    def _complete(self, step, before, **result):
+        step.update(result, finish_time=datetime.now(timezone.utc).isoformat())
+        step["artifact_hashes"] = {path: hashlib.sha256((self.out / path).read_bytes()).hexdigest()
+                                   for path, state in self._files().items() if before.get(path) != state}
+        self.save()
+
     def command(self, label, command, timeout=1200, junit=None):
+        step = self._stage(label, command)
+        if step is None:
+            return self.steps[-1]["status"] == "PASS"
+        before = self._files()
         print(f"{label} …", end=" ", flush=True)
-        log = self.out / (f"{len(self.steps):02d}_" + label.lower().replace(" ", "_").replace("/", "_") + ".log")
+        log = self.out / (f"{len(self.steps)-1:02d}_" + label.lower().replace(" ", "_").replace("/", "_") + ".log")
+        if log.exists():
+            log = log.with_name(f"{log.stem}_{time.time_ns()}{log.suffix}")
         began = time.monotonic()
         with log.open("w") as handle:
             handle.write(f"Command: {command!r}\n"); handle.flush()
@@ -350,8 +427,8 @@ class Runner:
                 os.killpg(process.pid, signal.SIGTERM)
                 process.wait(timeout=10)
                 code = 124
-        step = {"check": label, "status": "PASS" if code == 0 else "FAIL", "command": command,
-                "seconds": round(time.monotonic() - began, 3), "exit_code": code, "log": str(log.relative_to(self.out))}
+        result = {"status": "PASS" if code == 0 else "INTERRUPTED" if code == 124 or code < 0 else "FAIL",
+                  "seconds": round(time.monotonic() - began, 3), "exit_code": code, "log": str(log.relative_to(self.out))}
         if junit and Path(junit).exists():
             tree = ET.parse(junit).getroot()
             cases = tree.findall(".//testcase")
@@ -362,49 +439,56 @@ class Runner:
                       "skipped": sum(c.find("skipped") is not None for c in cases)}
             counts["subtests"] = sum(int(s.get("tests", "0")) for s in tree.findall(".//testsuite")) - len(cases)
             counts["passed"] = counts["tests"] - counts["failures"] - counts["errors"] - counts["skipped"]
-            step["tests"] = counts
+            result["tests"] = counts
             # A green exit with skipped checks is explicitly incomplete.
             if counts["skipped"]:
-                step["warning"] = f"{counts['skipped']} tests skipped; inspect log"
-        self.steps.append(step)
+                result["warning"] = f"{counts['skipped']} tests skipped; inspect log"
+        self._complete(step, before, **result)
         print(f"{step['status']} ({step['seconds']:.1f}s)", flush=True)
         if code:
             print("\n".join(log.read_text().splitlines()[-18:]), flush=True)
-        self.save()
         return code == 0
 
     def function(self, label, function):
+        step = self._stage(label, ["python function", function.__name__])
+        if step is None:
+            return None
+        before = self._files()
         print(f"{label} …", end=" ", flush=True)
         began = time.monotonic()
         try:
             result = function()
-            step = {"check": label, "status": "PASS", "seconds": round(time.monotonic() - began, 3)}
+            detail = {"status": "PASS", "seconds": round(time.monotonic() - began, 3)}
         except Exception as exc:
             result = None
-            log = self.out / f"{len(self.steps):02d}_failure.log"
+            log = self.out / f"{len(self.steps)-1:02d}_{time.time_ns()}_failure.log"
             log.write_text(traceback.format_exc())
-            step = {"check": label, "status": "FAIL", "detail": str(exc), "log": log.name,
-                    "seconds": round(time.monotonic() - began, 3)}
-        self.steps.append(step)
+            detail = {"status": "FAIL", "detail": str(exc), "log": log.name,
+                      "seconds": round(time.monotonic() - began, 3)}
+        self._complete(step, before, **detail)
         print(f"{step['status']} ({step['seconds']:.1f}s)", flush=True)
         if step["status"] == "FAIL":
             print(step["detail"], flush=True)
-        self.save()
         return result
 
     def save(self):
-        write(self.out / "summary.json", {"steps": self.steps})
+        remaining = [step for label, step in self.previous.items() if not any(s["check"] == label for s in self.steps)]
+        tmp = self.out / "summary.tmp"
+        write(tmp, {"identity": self.identity, "steps": self.steps + remaining, "history": self.history})
+        tmp.replace(self.out / "summary.json")
 
     def finish(self):
-        failed = any(s["status"] == "FAIL" for s in self.steps)
+        statuses = {s["status"] for s in self.steps}
+        failed = bool(statuses & {"FAIL", "INTERRUPTED", "NOT RUN", "BLOCKED"})
         lines = ["# PARSEC-VL verification", "", "| Check | Status | Duration |", "|---|---|---:|"]
         lines += [f"| {s['check']} | {s['status']} | {s.get('seconds', 0):.1f}s |" for s in self.steps]
-        lines += ["", f"Overall result: {'FAIL' if failed else 'PASS (for the selected tier)'}", "",
+        overall = next((s for s in ("FAIL", "INTERRUPTED", "BLOCKED", "NOT RUN") if s in statuses), "PASS")
+        lines += ["", f"Overall result: {overall}", "",
                   "Only checks listed above ran. Reference-data limitations are documented in docs/REPORT.md.",
                   "No new real-model inference or GPU stress tests were run. Browser validation is a separate recorded check."]
         (self.out / "SUMMARY.md").write_text("\n".join(lines) + "\n")
         self.save()
-        print(f"\nOverall result: {'FAIL' if failed else 'PASS (selected checks)'}")
+        print(f"\nOverall result: {overall}")
         print(f"Summary: {self.out / 'SUMMARY.md'}", flush=True)
         return int(failed)
 
@@ -416,9 +500,28 @@ def prerequisites():
     return value
 
 
-def verify(quick):
-    r = Runner("verify")
+def check_imports(out, env):
+    from concurrent.futures import ProcessPoolExecutor
+    from importlib.util import find_spec
+    from multiprocessing import get_context
+
+    module = "openvlharness.parsec_vl.montecarlo"
+    main = find_spec(module).origin
+    with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as pool:
+        worker = pool.submit(find_spec, module).result(timeout=30).origin
+    child = subprocess.check_output([sys.executable, "-c",
+                                    f"import {module} as m; print(m.__file__)"],
+                                    cwd=ROOT, env=env, text=True).strip()
+    sources = {"main": main, "spawned_worker": worker, "subprocess": child}
+    require(all(Path(path).resolve().is_relative_to(ROOT) for path in sources.values()), f"Import escaped checkout: {sources}")
+    write(out / "import_identity.json", sources)
+    return sources
+
+
+def verify(quick, *, resume=None, max_stages=None):
+    r = Runner("verify", resume=resume, max_stages=max_stages, tier="quick" if quick else "full")
     r.function("Repository and dependencies", prerequisites)
+    r.function("Checkout import identity", lambda: check_imports(r.out, r.env))
     for label, target in (("PARSEC unit tests", "tests/parsec_vl"), ("Studio tests", "tests/studio")):
         junit = r.out / (label.split()[0].lower() + "_tests.xml")
         r.command(label, [sys.executable, "-m", "pytest", target, "-q", f"--junitxml={junit}"], junit=junit)
@@ -426,7 +529,7 @@ def verify(quick):
         junit = r.out / "retained_tests.xml"
         r.command("Full retained tests", [sys.executable, "-m", "pytest", "tests", "-q", f"--junitxml={junit}"], junit=junit)
     else:
-        r.steps.append({"check": "Full retained tests (quick mode)", "status": "NOT VERIFIED"})
+        r.steps.append({"check": "Full retained tests (quick mode)", "status": "NOT REQUESTED"})
     r.command("Python lint", [sys.executable, "-m", "ruff", "check", "--select", "E9,F63,F7,F82", "openvlharness", "evaluation_kit", "scripts", "tests"])
     files = sorted((ROOT / "openvlharness/studio/static").glob("*.js")) + sorted((ROOT / "scripts").glob("*.mjs")) + sorted((ROOT / "scripts").glob("*.cjs"))
     def syntax():
@@ -510,6 +613,16 @@ def demo(full, studio):
     # An equivalent E0-E5 table for this demo's workload, not a claim of real-model speedup.
     r.command("Recorded E0-E5 comparison", base + ["compare", "--set", "whole", "--workers", "1", "--trials", "2" if full else "1",
               "--out", str(r.out / "comparisons")])
+    for section in ("readiness", "fastpath", "stress"):
+        r.command(f"Continuation {section}", base + ["performance", "--quick", "--section", section,
+                  "--out", str(r.out / section)])
+    recorded = os.environ.get("PARSEC_CROSSOVER_RESULTS")
+    if recorded:
+        data = read(Path(recorded) / "results.json")
+        for row in data["continuation"]["groups"]:
+            if row["regime"].startswith("crossover-") and row["variant"] in ("OFF", "E4", "E5 optimized", "E5 further"):
+                print(f"  FIXTURE {row['regime']} / {row['workers']} worker(s) / {row['variant']}: "
+                      f"{row['metrics']['answer_ready']['mean']:.3f}s", flush=True)
     if fixture and studio:
         r.command("Studio launch", [sys.executable, "scripts/studio_ctl.py", "--runs-dir", str(r.out / "runs"), "ensure",
                   "--run", fixture["run_ids"]["parallel"], "--open"])
@@ -519,7 +632,8 @@ def demo(full, studio):
         print(f"  {sys.executable} scripts/studio_ctl.py --runs-dir {r.out / 'runs'} ensure --run {fixture['run_ids']['parallel']} --open", flush=True)
     print("\nWhat this demonstrates: independent tools overlap; dependencies and budgets stay enforced; "
           "CPU planning uses processes; speculation trades latency for work. End-to-end gains need useful parallel work.\n"
-          "The parallel plan is a scripted fixture. Recorded real Qwen executions remain serial.\n", flush=True)
+          "The parallel plan shown here uses the scripted fixture policy. Earlier real traces include one explicitly prompted parallel plan.\n",
+          flush=True)
     status = r.finish()
     if not status:
         write(r.out.parent / "latest.json", {"directory": str(r.out), "parallel_run": fixture["run_ids"]["parallel"]})
@@ -533,6 +647,8 @@ def main():
     tier = v.add_mutually_exclusive_group()
     tier.add_argument("--quick", action="store_true")
     tier.add_argument("--full", action="store_true")
+    v.add_argument("--resume", type=Path, help="continue an output directory with matching source and environment")
+    v.add_argument("--max-stages", type=int, help="stop after this many newly attempted stages")
     d = sub.add_parser("demo", help="default bounded offline demo; --studio opens its selected run")
     tier = d.add_mutually_exclusive_group()
     tier.add_argument("--quick", action="store_true", help="default bounded demonstration")
@@ -548,7 +664,7 @@ def main():
             if (runs / saved["parallel_run"] / "events.jsonl").is_file():
                 return subprocess.call([sys.executable, "scripts/studio_ctl.py", "--runs-dir", str(runs),
                                         "ensure", "--run", saved["parallel_run"], "--open"])
-    return verify(args.quick) if args.command == "verify" else demo(args.full, args.studio)
+    return verify(args.quick, resume=args.resume, max_stages=args.max_stages) if args.command == "verify" else demo(args.full, args.studio)
 
 
 if __name__ == "__main__":

@@ -273,7 +273,10 @@ SCHEDULER_POLICIES = ("off", "e0", "e1", "e2", "e3", "e4", "e5")
 PLANNING_KEYS = {"candidate_plan_limit", "max_plan_depth", "beam_width", "planning_processes", "rollouts",
                  "planning_time_budget", "max_speculative_branches", "speculative_budget_limit", "random_seed",
                  "latency_weight", "cost_weight", "max_replans", "heuristic_alternatives", "outcome_model",
-                 "planning_gate", "planning_pool", "min_stakes_s", "plan_schema"}
+                 "planning_gate", "planning_pool", "min_stakes_s", "plan_schema", "adaptive_rollouts",
+                 "bounded_planning", "calibrated_speculation", "plan_guidance",
+                 "rollout_cost_s", "pool_overhead_s", "pool_startup_s", "dependency_ready",
+                 "structural_fast_paths", "speculation_uncertainty"}
 
 
 def validate_planning(planning: dict[str, Any]) -> None:
@@ -290,8 +293,15 @@ def validate_planning(planning: dict[str, Any]) -> None:
 
 
 def validate_scheduler(scheduler: dict[str, Any]) -> None:
-    _reject_unknown(scheduler, {"policy", "workers", "service_capacity", "capacities", "task_timeout_seconds", "plan_dispatch"},
+    _reject_unknown(scheduler, {"policy", "workers", "service_capacity", "capacities", "task_timeout_seconds",
+                                "plan_dispatch", "duration_feedback", "pool_overrides"},
                     "execution.scheduler")
+    if type(scheduler.get("duration_feedback", False)) is not bool:
+        raise ValueError("execution.scheduler.duration_feedback must be boolean")
+    groups = scheduler.get("pool_overrides", {})
+    if not isinstance(groups, dict) or any(not isinstance(k, str) or not k or not isinstance(v, str) or not v
+                                           for k, v in groups.items()):
+        raise ValueError("execution.scheduler.pool_overrides must map public tool names to nonempty pool names")
     if scheduler.get("plan_dispatch", "e2") not in ("e0", "e1", "e2"):
         raise ValueError("execution.scheduler.plan_dispatch must be e0, e1 or e2")
     if scheduler["policy"] not in SCHEDULER_POLICIES:
@@ -340,6 +350,7 @@ def apply_run_options(
     tool_scheduler: str | None = None,
     scheduler_workers: int | None = None,
     planning_processes: int | None = None,
+    performance_profile: str | None = None,
 ) -> dict[str, Any]:
     """Apply CLI/UI run options to a loaded configuration and re-validate it.
 
@@ -375,6 +386,19 @@ def apply_run_options(
         result["execution"]["scheduler"]["workers"] = scheduler_workers
     if planning_processes is not None:
         result["execution"]["planning"]["planning_processes"] = planning_processes
+    if performance_profile is not None:
+        from ..parsec_vl.controller import FURTHER_PLANNING, OPTIMIZED_PLANNING
+
+        if performance_profile not in ("baseline", "optimized", "further"):
+            raise ValueError("performance_profile must be baseline, optimized or further")
+        result["execution"]["scheduler"]["duration_feedback"] = performance_profile != "baseline"
+        result["execution"]["planning"].update({
+            "planning_gate": "auto", "bounded_planning": False, "adaptive_rollouts": False,
+            "calibrated_speculation": False, "dependency_ready": False, "structural_fast_paths": False,
+            "speculation_uncertainty": 0.0,
+        })
+        result["execution"]["planning"].update(
+            {"baseline": {}, "optimized": OPTIMIZED_PLANNING, "further": FURTHER_PLANNING}[performance_profile])
     validate_coordinator_policy(result["coordinator"])
     validate_scheduler(result["execution"]["scheduler"])
     validate_planning(result["execution"]["planning"])
@@ -409,6 +433,8 @@ def effective_run_config(config: dict[str, Any]) -> dict[str, Any]:
             "policy": config["execution"]["scheduler"]["policy"],
             "workers": config["execution"]["scheduler"]["workers"],
             "service_capacity": config["execution"]["scheduler"]["service_capacity"],
+            "duration_feedback": config["execution"]["scheduler"].get("duration_feedback", False),
+            "pool_overrides": dict(config["execution"]["scheduler"].get("pool_overrides", {})),
             "plan_dispatch": config["execution"]["scheduler"].get("plan_dispatch", "e2"),
             "decision_protocol": ("declared_multi_action_plan" if config["execution"]["scheduler"]["policy"] in ("e3", "e4", "e5")
                                   else "legacy_single_call"),

@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import itertools
 import threading
+import time
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 from urllib.parse import urlparse
@@ -294,7 +295,7 @@ class HarnessRuntime:
         for key, producer, path in action.bindings():
             value = getattr(ctx.results.get(producer), "data", None)
             for part in path.split("."):
-                if isinstance(value, list) and part.isdigit():
+                if isinstance(value, (list, tuple)) and part.isdigit():
                     value = value[int(part)] if int(part) < len(value) else None
                 elif isinstance(value, dict):
                     value = value.get(part)
@@ -304,6 +305,66 @@ class HarnessRuntime:
                 return f"${producer}.{path} produced no value"
             args[key] = [round(float(v), 3) for v in value] if key in ("coords", "bbox") else value
         return args
+
+    def dependency_preview(self, action, prepared, payload):
+        """Validate the built-in grounding envelope and retain only immutable numeric data."""
+        from ..capabilities.grounding import Capability as Grounding
+
+        capability = self.agent.capabilities[action.tool]
+        if type(capability) is not Grounding or not isinstance(payload, dict) or payload.get("ok") is not True:
+            return None
+        try:
+            capability.validate_result(payload)
+            canonical = capability.normalize_result(prepared["virtual"], payload["result"], {"image_refs": ()}, ())
+            boxes = tuple(tuple(box) for box in canonical["boxes_normalized"] or ())
+        except (KeyError, TypeError, ValueError):
+            return None
+        return CapabilityResult(ok=True, data={"boxes_normalized": boxes}) if boxes else None
+
+    def dependency_context(self, run, action):
+        """Only early-start a crop from validated coordinates and an existing local image."""
+        from ..capabilities.ocr import Capability as OCR
+        from ..capabilities.zoom import Capability as Zoom
+        from .controller import BranchContext
+
+        if run.ctx.isolated or getattr(run.ctx.memory, "_bite_observer", None) is not None:
+            return None
+        bindings = action.bindings()
+        if type(self.agent.capabilities[action.tool]) is not Zoom or len(bindings) != 1:
+            return None
+        field, producer, path = bindings[0]
+        if field != "coords" or not path.startswith("boxes_normalized.") or action.depends_on != (producer,):
+            return None
+        if producer not in run.ready:
+            return None
+        actions = {item.action_id: item for item in run.branch.actions}
+        images = run.ctx.memory.state.images
+        image = action.arguments.get("image_id")
+        if not isinstance(image, str) or image != actions[producer].arguments.get("image_id"):
+            return None
+        resolved = images.alias_to_ref.get(image.casefold(), image)
+        if not images.registry.get(resolved, {}).get("data_url"):
+            return None
+
+        # Require the crop to be necessary for the goal, and every earlier
+        # pending sibling to be independent of the goal and a native OCR root.
+        ancestors = set()
+        pending = [run.branch.goal]
+        while pending:
+            item = pending.pop()
+            for parent in actions[item].depends_on:
+                if parent not in ancestors:
+                    ancestors.add(parent)
+                    pending.append(parent)
+        if action.action_id != run.branch.goal and action.action_id not in ancestors:
+            return None
+        for aid in run.order[:run.order.index(action.action_id)]:
+            if aid in run.ctx.results or aid in run.skipped or aid == producer:
+                continue
+            sibling = actions[aid]
+            if aid in ancestors or type(self.agent.capabilities[sibling.tool]) is not OCR or sibling.depends_on:
+                return None
+        return BranchContext(run.ctx.memory, {**run.ctx.results, producer: run.ready[producer]})
 
     def prepare(self, action, args, ctx, call_id):
         from ..contracts import VirtualCall
@@ -322,7 +383,7 @@ class HarnessRuntime:
         capability = self.agent.capabilities[action.tool]
         return capability.run_backend(prepared["virtual"], ctx.memory, prepared["prepared"])
 
-    def on_submit(self, action, prepared, meta) -> None:
+    def on_submit(self, action, prepared, meta, *, already_started=False) -> None:
         """Necessary work is visible in the Studio from submission (TOOL_CALL_REQUESTED/STARTED)."""
         call = {"id": prepared["virtual"].call_id, "name": action.tool, "args": prepared["args"]}
         request = self.agent._emit("TOOL_CALL_REQUESTED", {
@@ -331,6 +392,8 @@ class HarnessRuntime:
             "action_id": meta["action_id"], **self.agent._visual_request(call["args"], self.memory)},
             summary=f"Plan action {meta['action_id']}: requested {action.tool}.", status="planned", tool_name=action.tool)
         prepared["request_event"] = request
+        if already_started:
+            return
 
         def started(task, call=call, prepared=prepared):
             prepared["started_event"] = self.agent._emit("TOOL_CALL_STARTED", {
@@ -341,6 +404,7 @@ class HarnessRuntime:
         meta["on_start"] = started
 
     def commit(self, action, prepared, payload, ctx, announce=None):
+        began = time.monotonic()
         if isinstance(payload, CapabilityResult):
             result = payload
         else:
@@ -348,11 +412,16 @@ class HarnessRuntime:
             result = self.agent.capabilities[action.tool].finish(prepared["virtual"], payload, ctx.memory, prepared["prepared"])
             prepared["images_before"] = before
         if announce is not None:
+            early = prepared.pop("early_metadata", None)
+            if early is not None:
+                self.on_submit(action, prepared, early, already_started=True)
+            prepared["publication_seconds"] = time.monotonic() - began
             self._completed(action, prepared, result, announce, adopted=False)
         return result
 
     def adopt(self, action, prepared, payload, result, active, announce=None):
         """Replay a speculative branch's committed result into the agent's memory."""
+        began = time.monotonic()
         if prepared is None or payload is None or isinstance(payload, CapabilityResult) or not result.ok:
             adopted = result
         else:
@@ -360,6 +429,7 @@ class HarnessRuntime:
             adopted = self.agent.capabilities[action.tool].finish(prepared["virtual"], payload, active.memory, prepared["prepared"])
             prepared["images_before"] = before
         if announce is not None and prepared is not None:
+            prepared["publication_seconds"] = time.monotonic() - began
             self._completed(action, prepared, adopted, announce, adopted=True)
         return adopted
 
@@ -381,6 +451,7 @@ class HarnessRuntime:
             "ok": result.ok, "result": (result.payload or {}).get("result"), "canonical_result": result.data, "error": result.error,
             "meta": (result.payload or {}).get("meta", {}), "plan_id": announce["plan_id"], "branch_id": announce["branch"].branch_id,
             "action_id": announce["action_id"], "adopted_from_speculation": adopted, "executed_interval": timing,
+            "publication_seconds": prepared.get("publication_seconds"),
             **self.agent._visual_result(call, self.agent.capabilities.get(action.tool), result, self.memory, prepared.get("images_before"))},
             summary=f"{action.tool} {'returned evidence' if result.ok else 'failed'} (plan action {announce['action_id']}).",
             status="completed" if result.ok else "failed",
@@ -416,13 +487,14 @@ class PlanController:
     """Handles ``Execute_Action_Plan`` calls for one agent (decision protocol ``declared_multi_action_plan``)."""
 
     def __init__(self, scheduler: Scheduler, agent_id: str, config, *, evaluator=None, model=None, budget=None,
-                 run_id: str = "", overrides: Mapping[str, str] | None = None) -> None:
+                 run_id: str = "", overrides: Mapping[str, str] | None = None, costs=None) -> None:
         from .montecarlo import PROBE_PRIORS
         from .plans import PlanLimits
 
         self.scheduler = scheduler
         self.agent_id = agent_id
         self.config = config
+        self.costs = costs
         self.evaluator = evaluator
         self.model = model or PROBE_PRIORS
         self.budget = budget
@@ -449,6 +521,7 @@ class PlanController:
         available = set(images.registry) | set(getattr(images, "alias_to_ref", {}) or {})
         from .plans import normalize_simple_plan
 
+        began = time.monotonic()
         try:
             raw = call.get("args") or {}
             if isinstance(raw, Mapping) and "steps" in raw:  # simple schema -> canonical plan
@@ -463,6 +536,7 @@ class PlanController:
                         summary=f"Plan rejected: {exc}", status="failed", tool_name=PLAN_TOOL)
             return failure(virtual, f"invalid_plan:{exc.reason}", str(exc))
         self.stats["valid"] += 1
+        plan.estimates["validation_seconds"] = time.monotonic() - began
         # Who proposed it: a scripted test policy or a model service (shown as the plan's origin in the Studio).
         client = (getattr(agent, "studio_topology", None) or {}).get("model_client") or {}
         plan.estimates["proposer"] = "scripted fixture policy" if client.get("kind") == "fixture" else "model service"
@@ -478,7 +552,7 @@ class PlanController:
         runtime = HarnessRuntime(agent, memory, call["id"], self.overrides, self.model)
         executor = PlanExecutor(self.scheduler, runtime, self.config, agent_id=self.agent_id,
                                 emit=lambda event_type, payload: agent._emit(event_type, payload, tool_name=PLAN_TOOL),
-                                evaluator=self.evaluator, model=self.model, budget=self.budget)
+                                evaluator=self.evaluator, model=self.model, budget=self.budget, costs=self.costs)
         report = executor.execute(plan)
         self.reports.append({k: v for k, v in report.items() if k != "observations"})
         return _plan_result(virtual, plan, report)
@@ -556,6 +630,10 @@ def attach_plan_mode(agent, controller: PlanController, schema: str = "current")
     controller.schema = schema
     agent.decision_protocol = "declared_multi_action_plan"
     prompt = PLAN_PROMPT if schema == "current" else SIMPLE_PLAN_PROMPT
+    if controller.config.plan_guidance:
+        prompt += (" Use one tool when only one action is useful. Declare multiple actions only when you can "
+                   "authorize them now, including a dependent chain with unambiguous references. "
+                   "Wait for evidence if choosing the next action requires interpretation or verification.")
     if prompt not in agent.system_prompt:
         agent.system_prompt = f"{agent.system_prompt}\n\n{prompt}"
     tool = PLAN_TOOL_SCHEMA if schema == "current" else SIMPLE_PLAN_TOOL_SCHEMA

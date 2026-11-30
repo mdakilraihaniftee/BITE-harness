@@ -67,6 +67,7 @@ class Scheduler:
         default_cost: float = 1.0,
         speculative_limits: Mapping[str, int] | None = None,
         necessary_slot_reserve: int = 0,
+        duration_feedback: bool = False,
     ) -> None:
         self.policy = normalize_policy(policy)
         if type(workers) is not int or workers < 1:
@@ -86,6 +87,8 @@ class Scheduler:
         self.necessary_slot_reserve = necessary_slot_reserve
         self._spec_in_use: dict[str, int] = {}
         self.default_cost = default_cost
+        self.duration_feedback = duration_feedback
+        self._duration_by_operation: dict[tuple[str, str], tuple[int, float]] = {}
         self._cond = threading.Condition()
         self._tasks: dict[str, Task] = {}
         self._succ: dict[str, list[str]] = {}
@@ -122,6 +125,11 @@ class Scheduler:
                     raise ValueError(f"task {task.task_id} was already scheduled")
             now = self._now()
             for task in order:
+                if self.duration_feedback:
+                    prior = self._duration_by_operation.get((task.resource_type, task.operation))
+                    if prior is not None:
+                        task.estimated_cost = prior[1]
+                        task.timing["duration_samples"] = prior[0]
                 task.run_id = task.run_id or self.run_id
                 self._tasks[task.task_id] = task
                 self._succ.setdefault(task.task_id, [])
@@ -279,9 +287,12 @@ class Scheduler:
         try:
             if callable(hook):
                 hook(task)
+            task.timing["backend_start_time"] = self._now()
             value = task.body(inputs) if task.body is not None else None
         except BaseException as exc:  # noqa: BLE001 - isolate arbitrary task failures
             error = exc
+        finally:
+            task.timing["backend_finish_time"] = self._now()
         finished: list[Task] = []
         with self._cond:
             now = self._now()
@@ -301,6 +312,15 @@ class Scheduler:
                 finished.append(task)
                 finished.extend(self._propagate(task))
             else:
+                if self.duration_feedback and "backend_start_time" in task.timing:
+                    sample = task.timing["backend_finish_time"] - task.timing["backend_start_time"]
+                    key = task.resource_type, task.operation
+                    if sample > 0:
+                        n, previous = self._duration_by_operation.get(key, (0, sample))
+                        updated = 0.75 * previous + 0.25 * min(previous * 3, max(previous / 3, sample))
+                        self._duration_by_operation[key] = n + 1, updated
+                        task.timing.update(duration_observed=sample, duration_updated=updated,
+                                           duration_samples=n + 1)
                 if isinstance(value, TaskOutput):
                     task.result, task.result_artifact_refs = value.value, tuple(value.artifact_refs)
                 else:
@@ -323,6 +343,8 @@ class Scheduler:
             self._cond.notify_all()
         for item in finished:
             self._emit("SCHEDULER_TASK_FINISHED", item)
+        if "returned_time" in task.timing:
+            self._emit("SCHEDULER_TASK_RETURNED", task)
         self._launch(launched)
 
     def _release_speculative(self, task: Task) -> None:

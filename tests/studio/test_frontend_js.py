@@ -169,7 +169,9 @@ def test_parsec_view_model(tmp_path) -> None:
 
     runs = {}
     for name, policy, extra in (("legacy", "off", {"plan": "parallel"}), ("parallel", "e3", {"plan": "parallel"}),
-                                ("speculative", "e4", {"plan": "fallback"})):
+                                ("speculative", "e4", {"plan": "fallback"}),
+                                ("dependency_ready", "e5", {"plan": "parallel", "original_ocr_delay": .22,
+                                    "planning": {"dependency_ready": True, "heuristic_alternatives": False}})):
         _, _, _, events = run_plan_fixture(tmp_path / name, policy=policy, workers=1, tool_delay=0.05,
                                            planning_processes=0, **extra)
         runs[name] = events
