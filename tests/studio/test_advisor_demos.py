@@ -273,3 +273,12 @@ def test_live_compare_always_pairs_the_chosen_method_with_the_original():
     result = subprocess.run([sys.executable, "scripts/live_compare.py", "--dataset", "CountQA", "--method", "raw"],
                             cwd=ROOT, capture_output=True, text=True, timeout=120, check=False)
     assert result.returncode != 0 and "original runtime" in result.stderr
+
+
+def test_live_compare_accepts_several_methods_with_one_original_run():
+    result = subprocess.run([sys.executable, "scripts/live_compare.py", "--scenario", "speculation", "--method",
+                             "fixed-speculation,e5-further", "--trials", "2", "--inspect"],
+                            cwd=ROOT, capture_output=True, text=True, timeout=120, check=False)
+    planned = [line.split()[0] for line in result.stdout.splitlines() if line.startswith("  live_")]
+    assert result.returncode == 0 and len(planned) == 6
+    assert [p.rsplit("_", 3)[1] for p in planned] == ["fixed-speculation", "e5-further", "raw", "raw", "fixed-speculation", "e5-further"]

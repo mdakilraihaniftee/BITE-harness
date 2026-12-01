@@ -42,6 +42,26 @@ ORIGINAL = "raw"
 LOCAL_SERVICES = ["Qwen (8222)", "SAM3 (8086)", "OCR (8085)", "Depth/camera (8087)", "tool router (18103)"]
 SEARCH_CALLS_PER_WORKER = 15  # conservative upper estimate per run, used only for the paid-search cap check
 SEARCH_CAP = 1500
+# Fixed-workload scenarios: both runs must perform the same operations, so the difference is execution only.
+SCENARIOS = {
+    "sign-plan": {
+        "label": "Sign scene · fixed 4-action plan on the real OCR and SAM3 tools",
+        "flag": "--fixed-live", "evidence": "CONTROLLED PLAN + REAL TOOLS",
+        "methods": ("sequential", "parallel", "critical-path", "e5-baseline", "e5-further"),
+        "services": ["SAM3 (8086)", "OCR (8085)", "tool router (18103)"],
+        "about": ("Researcher-authored plan (OCR the whole image; ground the sign, crop it, OCR the crop) executed now on the "
+                  "real tools. Decisions are scripted; the original issues the same four calls one per turn."),
+    },
+    "speculation": {
+        "label": "Sign fallback scenario · scripted fixture (alternative branch needed)",
+        "flag": "--speculation-live", "evidence": "FIXTURE",
+        "methods": ("sequential", "parallel", "critical-path", "planning", "fixed-speculation",
+                    "e5-baseline", "e5-optimized", "e5-further"),
+        "services": [],
+        "about": ("Scripted model and rule-based tools with injected delays (0.3 s per tool, 0.6 s full-image OCR). The sign "
+                  "is unreadable at full size, so the fallback branch (ground, crop, OCR) is needed."),
+    },
+}
 TERMINAL = ("COMPLETED", "FAILED", "BUDGET_EXHAUSTED", "CANCELLED")
 
 
@@ -104,6 +124,14 @@ def list_sessions() -> int:
 # ------------------------------------------------------------------------------------- example
 def resolve_example(args) -> dict:
     """The public, label-sealed identity of the example (no inference, no ground truth)."""
+    if args.scenario:
+        scenario = SCENARIOS[args.scenario]
+        if any(m not in scenario["methods"] for m in args.methods):
+            raise SystemExit(f"Scenario {args.scenario} supports: {', '.join(scenario['methods'])}")
+        if args.workers != 1:
+            raise SystemExit("Scenarios use one worker")
+        return {"kind": "scenario", "scenario": args.scenario, "label": scenario["label"], "question": scenario["about"],
+                "domain": "scenario", "evaluated": True}
     if args.image:
         image = Path(args.image).expanduser().resolve()
         if not image.is_file():
@@ -148,6 +176,8 @@ def resolve_example(args) -> dict:
 
 
 def blockers_for(example: dict, args, runs: int) -> list[str]:
+    if example["kind"] == "scenario":
+        return demo._check(SCENARIOS[example["scenario"]]["services"])
     services = list(LOCAL_SERVICES)
     if example["domain"] == "search":
         if not args.allow_search:
@@ -167,6 +197,8 @@ def blockers_for(example: dict, args, runs: int) -> list[str]:
 
 # ------------------------------------------------------------------------------------- running
 def command_for(example: dict, method: str, workers: int, run_id: str) -> list[str]:
+    if example["kind"] == "scenario":
+        return [sys.executable, str(ROOT / "scripts/demo_record.py"), SCENARIOS[example["scenario"]]["flag"], method, run_id]
     _, scheduler, profile = demo.METHODS[method]
     options = ["--num-agents", str(workers), "--tool-scheduler", scheduler, "--worker-memory", "--estimate-updates",
                "--follow-up-rounds", "0", "--agent-config", demo.AGENT_CONFIG, "--output-dir", str(RUNS), "--run-id", run_id]
@@ -206,6 +238,12 @@ def run_one(entry: dict, example: dict, workers: int, timeout: int, save) -> Non
 
 
 def evaluate(example: dict, run_id: str) -> None:
+    if example["kind"] == "scenario":
+        if (RUNS / run_id / "events.jsonl").is_file():
+            from demo_record import sign_reference
+
+            sign_reference(run_id, "FIXTURE" if example["scenario"] == "speculation" else "LIVE")
+        return
     if not example["evaluated"] or not (RUNS / run_id / "events.jsonl").is_file():
         return
     from demo_record import judge_for
@@ -219,9 +257,13 @@ def evaluate(example: dict, run_id: str) -> None:
         print(f"  evaluation of {run_id} failed: {exc}", flush=True)
 
 
-def comparable(rows: list[dict]) -> bool:
-    """True when every run made the same tool calls (same tools, same count) and the same number of model turns."""
-    shapes = {(tuple(sorted(r["tools_called"])), r["model_requests"]) for r in rows}
+def comparable(rows: list[dict], fixed_plan: bool = False) -> bool:
+    """True when every run made the same tool calls (same tools, same count) and the same number of model turns.
+
+    In a fixed-plan scenario the original issues the plan's calls one per model turn by design, so only
+    the tool calls must match there.
+    """
+    shapes = {(tuple(sorted(r["tools_called"])), None if fixed_plan else r["model_requests"]) for r in rows}
     return len(shapes) == 1
 
 
@@ -229,7 +271,7 @@ def summarize(session: dict) -> dict:
     from openvlharness.studio.demos import run_timeline
 
     recorded: dict[str, dict] = {}
-    for method in (ORIGINAL, session["method"]):
+    for method in (ORIGINAL, *session_methods(session)):
         ids = [r["run_id"] for r in session["runs"] if r["method"] == method
                and (RUNS / r["run_id"] / "events.jsonl").is_file() and (RUNS / r["run_id"] / "run_manifest.json").is_file()]
         summary = demo._summary(ids)
@@ -250,7 +292,7 @@ def print_table(session: dict, recorded: dict) -> None:
     print("=" * 100)
     header = f"{'Methodology':42} {'Status':10} {'Answer-ready s':>14} {'Model req':>9} {'Tool calls':>10} {'Overlap':>7} {'Queue s':>7}  Answer / correct"
     print(header)
-    for method in (ORIGINAL, session["method"]):
+    for method in (ORIGINAL, *session_methods(session)):
         for row in recorded[method].get("runs", []):
             ev = row.get("evaluation") or {}
             correct = {True: "correct", False: "incorrect"}.get(ev.get("correct"), "not evaluated")
@@ -258,17 +300,22 @@ def print_table(session: dict, recorded: dict) -> None:
             print(f"{name[:42]:42} {row['status'] or '—':10} {cell(row['answer_ready_seconds']):>14} {row['model_requests']:>9} "
                   f"{row['physical_tool_calls']:>10} {row['overlapping_tool_pairs']:>7} {cell(row['queue_wait_seconds']):>7}  "
                   f"{str(row['final_answer'])[:28]} / {correct}")
-    base, chosen = recorded[ORIGINAL].get("answer_ready_mean"), recorded[session["method"]].get("answer_ready_mean")
-    rows = recorded[ORIGINAL].get("runs", []) + recorded[session["method"]].get("runs", [])
-    if base and chosen:
+    base = recorded[ORIGINAL].get("answer_ready_mean")
+    print()
+    for method in session_methods(session):
+        chosen = recorded[method].get("answer_ready_mean")
+        rows = recorded[ORIGINAL].get("runs", []) + recorded[method].get("runs", [])
+        if not (base and chosen):
+            print(f"{demo.METHODS[method][0]}: no speed comparison (a run did not complete).")
+            continue
         ratio = base / chosen
         verdict = f"{ratio:.2f}× faster than the original" if ratio >= 1 else f"{1 / ratio:.2f}× slower than the original"
-        print(f"\n{demo.METHODS[session['method']][0]}: {chosen:.2f} s vs original {base:.2f} s (answer-ready, mean) → {verdict}.")
-        if not comparable(rows):
-            print("Note: the model chose different actions in these runs (different tool calls or model turns), so part of the\n"
-                  "      difference is different work, not only scheduling. Repeat with --trials 3 for a steadier estimate.")
-    else:
-        print("\nNo speed comparison: at least one methodology has no completed run.")
+        same = "" if comparable(rows, session.get("scripted", False)) else "  [different work: the model chose different actions]"
+        print(f"{demo.METHODS[method][0]}: {chosen:.2f} s vs original {base:.2f} s (answer-ready, mean) → {verdict}.{same}")
+
+
+def session_methods(session: dict) -> list[str]:
+    return session.get("methods") or [session["method"]]
 
 
 # ------------------------------------------------------------------------------------- main
@@ -277,10 +324,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dataset", help="Prepared dataset name (see --list-datasets)")
     parser.add_argument("--example", type=int, default=0, help="Zero-based row position in the dataset (default 0)")
     parser.add_argument("--sample-id", help="Select the example by its official dataset index instead of --example")
+    parser.add_argument("--scenario", choices=sorted(SCENARIOS),
+                        help="Fixed-workload scenario instead of a dataset row: both runs do the same operations")
     parser.add_argument("--image", help="Custom image instead of a dataset row (not evaluated)")
     parser.add_argument("--question", help="Question for --image")
     parser.add_argument("--method", default="e5-further",
-                        help=f"Methodology compared with the original: {', '.join(m for m in demo.METHODS if m != ORIGINAL)}")
+                        help="Methodology compared with the original, a comma-separated list, or 'all': "
+                             f"{', '.join(m for m in demo.METHODS if m != ORIGINAL)}")
     parser.add_argument("--workers", type=int, default=1, choices=(1, 2, 3, 4), help="Workers (agents) in both runs")
     parser.add_argument("--trials", type=int, default=1, choices=range(1, 6), metavar="1-5",
                         help="Runs per methodology; the order alternates each trial (default 1)")
@@ -301,15 +351,22 @@ def main(argv: list[str] | None = None) -> int:
         return list_methods()
     if args.sessions:
         return list_sessions()
-    if args.method == ORIGINAL:
-        raise SystemExit("raw is the original runtime, which every session already runs. Choose a PARSEC-VL methodology "
+    choices = [m for m in demo.METHODS if m != ORIGINAL]
+    if args.method == "all":
+        args.methods = list(SCENARIOS[args.scenario]["methods"]) if args.scenario else choices
+    else:
+        args.methods = list(dict.fromkeys(m.strip() for m in args.method.split(",") if m.strip()))
+    if ORIGINAL in args.methods:
+        raise SystemExit("raw is the original runtime, which every session already runs. Choose PARSEC-VL methodologies "
                          "(see --list-methods).")
-    if args.method not in demo.METHODS:
-        raise SystemExit(f"Unknown methodology {args.method!r}; choose one of: "
-                         f"{', '.join(m for m in demo.METHODS if m != ORIGINAL)}")
+    unknown = [m for m in args.methods if m not in demo.METHODS]
+    if unknown or not args.methods:
+        raise SystemExit(f"Unknown methodology {', '.join(unknown) or '(none)'}; choose from: {', '.join(choices)} or all")
+    args.method = args.methods[0]
 
     example = resolve_example(args)
-    method_name = demo.METHODS[args.method][0]
+    method_name = (demo.METHODS[args.method][0] if len(args.methods) == 1
+                   else f"{len(args.methods)} methods ({', '.join(args.methods)})")
     print(f"Example: {example['label']}" + (f" (dataset index {example['dataset_index']}, {example['rows']} rows)"
                                              if example["kind"] == "dataset" else ""))
     print(f"Question: {(example.get('question') or '').strip()[:600]}")
@@ -321,8 +378,8 @@ def main(argv: list[str] | None = None) -> int:
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
     session_id = f"c{stamp}"
     order = []
-    for trial in range(1, args.trials + 1):
-        pair = [ORIGINAL, args.method] if args.original_first == (trial % 2 == 1) else [args.method, ORIGINAL]
+    for trial in range(1, args.trials + 1):  # the original runs once per trial; its position alternates
+        pair = [ORIGINAL, *args.methods] if args.original_first == (trial % 2 == 1) else [*args.methods, ORIGINAL]
         order += [(method, trial) for method in pair]
     runs = [{"run_id": f"live_{session_id}_{method}_w{args.workers}_t{trial}", "method": method, "trial": trial,
              "status": "PENDING"} for method, trial in order]
@@ -337,12 +394,14 @@ def main(argv: list[str] | None = None) -> int:
         print("Start a missing service with: bash scripts/service.sh <qwen|sam3|ocr|depth|router>")
         return 3
 
-    shown = {k: example[k] for k in ("kind", "dataset", "row", "dataset_index", "domain", "images", "task_type") if k in example}
+    shown = {k: example[k] for k in ("kind", "dataset", "row", "dataset_index", "domain", "images", "task_type", "scenario") if k in example}
     argv_text = " ".join(argv if argv is not None else sys.argv[1:])
     session = {"schema_version": "parsec.live-session.v1", "id": session_id, "created_at": _now(), "status": "RUNNING",
-               "example": shown, "example_label": example["label"], "method": args.method, "method_label": method_name,
+               "example": shown, "example_label": example["label"], "method": args.method, "methods": args.methods, "method_label": method_name,
                "original": ORIGINAL, "workers": args.workers, "trials": args.trials,
-               "command": f"bash scripts/demos/live_compare.sh {argv_text}".strip(), "runs": runs, "recorded": {}}
+               "command": f"bash scripts/demos/live_compare.sh {argv_text}".strip(), "runs": runs, "recorded": {},
+               "evidence": SCENARIOS[example["scenario"]]["evidence"] if example["kind"] == "scenario" else "LIVE",
+               "scripted": example["kind"] == "scenario"}
     path = SESSIONS / f"{session_id}.json"
     save = lambda: _write(path, session)
     save()
@@ -375,8 +434,8 @@ def main(argv: list[str] | None = None) -> int:
         for entry in runs:
             evaluate(example, entry["run_id"])
     recorded = summarize(session)
-    rows = recorded[ORIGINAL].get("runs", []) + recorded[args.method].get("runs", [])
-    session.update(recorded=recorded, same_work=comparable(rows) if rows else None, status="FINISHED", finished_at=_now())
+    rows = [row for method in (ORIGINAL, *args.methods) for row in recorded[method].get("runs", [])]
+    session.update(recorded=recorded, same_work=comparable(rows, session["scripted"]) if rows else None, status="FINISHED", finished_at=_now())
     save()
     _write(RESULTS / f"{session_id}.json", session)
     with (demo.DEMOS / "live_runs.jsonl").open("a") as stream:

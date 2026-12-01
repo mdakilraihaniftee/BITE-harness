@@ -181,7 +181,7 @@
 
   function sessionDemo(s) {
     const recorded = {};
-    for (const m of [s.original || "raw", s.method]) {
+    for (const m of [s.original || "raw", ...sessionMethods(s)]) {
       const summary = s.recorded?.[m];
       const done = s.runs.filter((r) => r.method === m && TERMINAL.includes(r.status) && r.status !== "CANCELLED");
       if (summary?.runs?.length) recorded[m] = summary;
@@ -193,25 +193,27 @@
       benchmark: s.example_label, identity: ex.dataset ? {dataset: ex.dataset, dataset_index: ex.dataset_index} : {},
       livePrefix: `live_${s.id}_`, liveMethods: Object.fromEntries(s.runs.map((r) => [r.run_id, r.method])),
       services: {live: ["Qwen (8222)", "SAM3 (8086)", "OCR (8085)", "Depth/camera (8087)", "tool router (18103)"]},
-      comparisons: {live: {label: `${s.method_label} vs the original`, evidence: "LIVE",
+      comparisons: {live: {label: `${s.method_label} vs the original`, evidence: s.evidence || "LIVE",
         comparison_type: s.same_work ? "fixed_workload" : "adaptive",
         badge: !finished ? "Running now: the runs execute one after the other"
           : s.same_work ? "Both runs made the same tool calls and model turns: the difference is execution"
           : "Natural runs: the model chose its own actions in each run",
-        recorded, default: [s.original || "raw", s.method], primary: s.method,
+        recorded, default: [s.original || "raw", ...sessionMethods(s)], primary: s.method,
         note: `Session ${s.id}, started ${String(s.created_at || "").replace("T", " ").replace(/\+00:00$/, " UTC")} with: ${s.command}. Runs execute one at a time; the order alternates across trials.`}},
       limitation: "Each methodology ran once per trial on a live system; small differences can be run-to-run noise. Use --trials 3 for means."};
   }
 
+  // The timelines endpoint returns at most 6 runs: the original plus up to 5 methods are shown side by side.
+  const sessionMethods = (s) => s.methods?.length ? s.methods : [s.method];
   function useSession(session) {
     A.demo = sessionDemo(session); A.kind = "live";
-    A.methods = [session.original || "raw", session.method]; A.focus = 1;
+    A.methods = [session.original || "raw", ...sessionMethods(session)].slice(0, 6); A.focus = 1;
   }
 
   function sessionPicker() {
     const wrap = el("label", "adv-select"); wrap.append(el("span", "", "Session"));
     const choose = el("select"); choose.id = "adv-session";
-    for (const s of A.sessions || []) choose.append(new Option(`${s.example_label} · ${s.method_label} vs original · ${s.workers}w · ${String(s.created_at || "").slice(5, 16).replace("T", " ")}${s.status === "FINISHED" ? "" : " · running"}`, s.id));
+    for (const s of A.sessions || []) choose.append(new Option(`${s.example_label} · ${sessionMethods(s).length > 1 ? `${sessionMethods(s).length} methods` : s.method_label} vs original · ${s.workers}w · ${String(s.created_at || "").slice(5, 16).replace("T", " ")}${s.status === "FINISHED" ? "" : " · running"}`, s.id));
     choose.value = A.demo?.session?.id || "";
     choose.onchange = () => selectSession(choose.value);
     wrap.append(choose); return wrap;
@@ -679,7 +681,7 @@
   // ---- framework -------------------------------------------------------------------------------
   function frameworkOptions(run) {
     const comparison = comparisonOf();
-    const evidence = A.mode === "live" ? (A.demo.id === 4 || (A.demo.id === 1 && A.kind === "fixed") ? "scripted" : "REAL") : comparison.evidence;
+    const evidence = A.mode === "live" ? (A.demo.session?.scripted || A.demo.id === 4 || (A.demo.id === 1 && A.kind === "fixed") ? "scripted" : "REAL") : comparison.evidence;
     const scripted = /FIXTURE|CONTROLLED|scripted/.test(evidence || "");
     const m = base(run.method);
     return {raw: m === "raw", scripted,

@@ -54,10 +54,11 @@ bash scripts/demos/live_compare.sh --dataset RealWorldQA --example 5 --inspect  
 | `--dataset NAME` | Any prepared dataset; `--list-datasets` lists them |
 | `--example N` | Zero-based row in the dataset table |
 | `--sample-id ID` | Select the row by its official dataset index instead |
-| `--method M` | `sequential`, `parallel`, `critical-path`, `planning`, `fixed-speculation`, `e5-baseline`, `e5-optimized`, `e5-further` (default); `--list-methods` |
+| `--method M` | `sequential`, `parallel`, `critical-path`, `planning`, `fixed-speculation`, `e5-baseline`, `e5-optimized`, `e5-further` (default); a comma-separated list (`parallel,e5-further`) or `all` compares several methods with one original run. The Advisor View shows the original and up to 5 methods side by side; `--list-methods` |
 | `--workers 1–4` | Workers (agents) in **both** runs |
 | `--trials 1–5` | Runs per methodology. The order alternates each trial; results are means |
 | `--original-first` | Start with the original run (default: the chosen method first) |
+| `--scenario sign-plan\|speculation` | Fixed workload instead of a dataset row: both runs do the same tool calls. `sign-plan` is a 4-action plan on the real OCR and SAM3 tools; `speculation` is the scripted fallback fixture |
 | `--image F --question Q` | A custom image instead of a dataset row (not scored) |
 | `--allow-search` | Needed for search datasets (paid Serper, within the 1,500-call cap) |
 | `--inspect` | Print the question and planned runs, then stop |
