@@ -74,28 +74,93 @@ def normalize_event(event: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_RUN_INDEX: dict[str, tuple[tuple, dict[str, Any]]] = {}
+_RUN_INDEX_LOCK = threading.Lock()
+# Label-free dataset identity fields that the run list may expose to any viewer.
+_PUBLIC_TASK_FIELDS = (
+    "dataset", "display_name", "row_position", "dataset_index", "task_type", "answer_format",
+    "domain", "tier", "image_count", "evidence_category",
+)
+
+
+def _stamp(path: Path) -> tuple:
+    stamp = []
+    for name in ("run_manifest.json", "run_state.json", "final_result.json", "events.jsonl"):
+        try:
+            info = (path / name).stat()
+            stamp.append((info.st_mtime_ns, info.st_size))
+        except OSError:
+            stamp.append(None)
+    return tuple(stamp)
+
+
+def _first_timestamp(path: Path) -> str | None:
+    try:
+        with (path / "events.jsonl").open(encoding="utf-8") as stream:
+            line = stream.readline()
+        return json.loads(line).get("timestamp") if line.strip() else None
+    except (OSError, ValueError):
+        return None
+
+
+def _event_count(path: Path) -> int:
+    try:
+        with (path / "events.jsonl").open("rb") as stream:
+            return sum(chunk.count(b"\n") for chunk in iter(lambda: stream.read(1 << 20), b""))
+    except OSError:
+        return 0
+
+
+def _run_record(path: Path) -> dict[str, Any]:
+    manifest = read_json(path / "run_manifest.json", {}) or {}
+    state = read_json(path / "run_state.json", {}) or {}
+    final = read_json(path / "final_result.json", {}) or {}
+    task = read_json(path / "inputs" / "dataset_task.json", None)
+    record = {
+        "run_id": path.name,
+        "task": manifest.get("original_task"),
+        "status": state.get("status") or final.get("run_status") or "RUNNING",
+        "worker_count": manifest.get("worker_count"),
+        "effective_config": manifest.get("effective_config"),
+        "created_at": manifest.get("created_at") or _first_timestamp(path),
+        "event_count": _event_count(path),
+    }
+    if isinstance(task, dict):
+        record["dataset_task"] = {key: task.get(key) for key in _PUBLIC_TASK_FIELDS if key in task}
+    performance = final.get("performance") if isinstance(final, dict) else None
+    if isinstance(performance, dict):
+        record["answer_ready_seconds"] = performance.get("answer_ready_seconds")
+        record["resource_drained_seconds"] = performance.get("resource_drained_seconds")
+    if isinstance(final, dict) and "final_answer" in final:
+        answer = final.get("final_answer")
+        record["final_answer"] = (answer if isinstance(answer, str) else json.dumps(answer))[:400] if answer is not None else None
+    budgets = read_json(path / "budgets.json", {}) or {}
+    used = {key: (value or {}).get("used") for key, value in (budgets.get("global") or {}).items()}
+    if used:
+        record["usage"] = used
+    planning = final.get("planning") if isinstance(final, dict) else None
+    if isinstance(planning, dict):
+        stats = [entry.get("stats") or {} for entry in planning.values() if isinstance(entry, dict)]
+        record["plans"] = {"proposed": sum(s.get("plans", 0) for s in stats), "valid": sum(s.get("valid", 0) for s in stats),
+                           "invalid": sum(s.get("invalid", 0) for s in stats)}
+    return record
+
+
 def list_runs(root: Path) -> list[dict[str, Any]]:
+    """Index runs; per-run records are cached until one of the run's files changes."""
     root.mkdir(parents=True, exist_ok=True)
     result = []
     for path in root.iterdir():
         if not path.is_dir() or path.is_symlink() or not _RUN_ID.fullmatch(path.name):
             continue
-        manifest = read_json(path / "run_manifest.json", {}) or {}
-        state = read_json(path / "run_state.json", {}) or {}
-        final = read_json(path / "final_result.json", {}) or {}
-        events = read_jsonl(path / "events.jsonl")
-        result.append(
-            {
-                "run_id": path.name,
-                "task": manifest.get("original_task"),
-                "status": state.get("status") or final.get("run_status") or "RUNNING",
-                "worker_count": manifest.get("worker_count"),
-                "effective_config": manifest.get("effective_config"),
-                "created_at": manifest.get("created_at")
-                or (events[0].get("timestamp") if events else None),
-                "event_count": len(events),
-            }
-        )
+        key, stamp = str(path), _stamp(path)
+        with _RUN_INDEX_LOCK:
+            cached = _RUN_INDEX.get(key)
+        if cached is None or cached[0] != stamp:
+            cached = (stamp, _run_record(path))
+            with _RUN_INDEX_LOCK:
+                _RUN_INDEX[key] = cached
+        result.append(dict(cached[1]))
     return sorted(result, key=lambda item: item.get("created_at") or "", reverse=True)
 
 

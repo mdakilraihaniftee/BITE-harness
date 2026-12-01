@@ -2,8 +2,14 @@
 
 Execution runs in a killable subprocess with bounded output and variable
 previews, in a temporary working directory and without credential-like
-environment variables. Normal Python builtins are available; this is not a
-security sandbox.
+environment variables. Normal Python builtins are available; by default this is
+not a security sandbox.
+
+Setting ``OPENVLHARNESS_PYTHON_SANDBOX=bwrap`` runs the child inside a bubblewrap
+filesystem/network sandbox (read-only system and interpreter, no repository, home,
+dataset or output directories, no network, private /tmp, address-space and CPU
+limits). ``required`` is an alias. Either value refuses to execute when bubblewrap
+is unavailable; it never silently falls back. Benchmark runs use ``required``.
 """
 
 import copy
@@ -34,6 +40,61 @@ MAX_VARIABLE_PREVIEW = 2048
 MAX_VARIABLE_TOTAL = 16384
 TRUNCATION_MARKER = "... (truncated)"
 _SECRET_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|^AWS_|^GOOGLE_APPLICATION", re.IGNORECASE)
+
+
+SANDBOX_ENV = "OPENVLHARNESS_PYTHON_SANDBOX"
+SANDBOX_MEMORY_BYTES = 4 * 1024 ** 3
+_SANDBOX_ROOT_LINKS = ("bin", "lib", "lib64", "sbin")
+
+
+def sandbox_mode():
+    """Return None, "bwrap" or "required" from the environment (unknown values fail)."""
+    value = os.environ.get(SANDBOX_ENV, "").strip().lower()
+    if value in ("", "0", "off", "none"):
+        return None
+    if value in ("bwrap", "required"):
+        return value
+    raise RuntimeError(f"Unsupported {SANDBOX_ENV} value")
+
+
+def _bwrap():
+    import shutil
+
+    return shutil.which("bwrap")
+
+
+def _sandbox_argv(worker_argv, work_dir, environment):
+    """Wrap the worker command in bubblewrap; only the interpreter tree and work dir are visible."""
+    bwrap = _bwrap()
+    if bwrap is None:
+        return None
+    interpreter_root = Path(sys.prefix).resolve()
+    base_root = Path(sys.base_prefix).resolve()
+    argv = [bwrap, "--die-with-parent", "--new-session", "--unshare-all", "--clearenv",
+            "--ro-bind", "/usr", "/usr", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+    for name in _SANDBOX_ROOT_LINKS:
+        link = Path("/") / name
+        if link.is_symlink():
+            argv += ["--symlink", os.readlink(link), str(link)]
+        elif link.is_dir():
+            argv += ["--ro-bind", str(link), str(link)]
+    for root in sorted({interpreter_root, base_root}):
+        if not str(root).startswith("/usr"):
+            argv += ["--ro-bind", str(root), str(root)]
+    argv += ["--ro-bind", str(Path(__file__).resolve()), "/sandbox/executor.py",
+             "--bind", str(work_dir), "/work", "--chdir", "/work"]
+    for key, value in environment.items():
+        if key in ("PATH", "LANG", "LC_ALL", "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
+            argv += ["--setenv", key, value]
+    argv += ["--setenv", "HOME", "/work", "--setenv", "PYTHONDONTWRITEBYTECODE", "1"]
+    return argv + [worker_argv[0], "-I", "/sandbox/executor.py", "/work/result.json"]
+
+
+def _limit_resources():
+    import resource
+
+    resource.setrlimit(resource.RLIMIT_AS, (SANDBOX_MEMORY_BYTES, SANDBOX_MEMORY_BYTES))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024 ** 2, 64 * 1024 ** 2))
 
 
 class CodeExecutionTimeoutError(Exception):
@@ -272,9 +333,17 @@ def execute_python_code(code, prepared_context, timeout_seconds=10):
             request.seek(0)
             environment = {k: v for k, v in os.environ.items() if not _SECRET_ENV.search(k)}
             environment.update(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
-            process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), str(result_path)],
+            argv = [sys.executable, str(Path(__file__).resolve()), str(result_path)]
+            preexec = None
+            mode = sandbox_mode()
+            if mode is not None:
+                wrapped = _sandbox_argv(argv, temp, environment)
+                if wrapped is None:
+                    raise RuntimeError("Python sandbox requested but bubblewrap is unavailable")
+                argv, preexec = wrapped, _limit_resources
+            process = subprocess.Popen(argv,
                 stdin=request, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                start_new_session=True, env=environment, cwd=temp)
+                start_new_session=True, env=environment, cwd=temp, preexec_fn=preexec)
             reader = threading.Thread(target=drain, args=(process.stdout,), daemon=True)
             reader.start()
             try:

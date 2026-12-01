@@ -11,7 +11,7 @@ const Geo = window.StudioGeometry;
 const Story = window.StudioStory;
 
 const state = {
-  token: "", runs: [], runId: null, snapshot: null, events: [], eventIndex: new Map(), selectedEventId: null,
+  token: "", connected: false, runs: [], runId: null, snapshot: null, events: [], eventIndex: new Map(), selectedEventId: null,
   selectedAgent: "", replayIndex: 0, live: true, playing: false, timer: null,
   streamController: null, artifactUrls: new Map(), startedAt: null,
   pendingEvent: null,
@@ -19,8 +19,8 @@ const state = {
   topology: null, graph: null, activityCache: null, selectedNode: null, selectedEdge: null,
   renderScheduled: false, pulseQueue: [], evidenceToken: 0, evidenceKey: null, topologyRefresh: null,
   backend: null, scope: "preview", displayTopology: null, configured: null, waitTimer: null, connectGeneration: 0,
-  // Evaluator credential lives only in page memory (never storage, never the URL).
-  evaluatorToken: "", reference: null, referenceKey: null, referenceLoading: false,
+  // Legacy header credential; new launch links use HttpOnly browser cookies.
+  evaluatorToken: "", evaluatorAccess: false, reference: null, referenceKey: null, referenceLoading: false,
   team: null, tab: "story", answerCache: null, storyCache: null, selectedStepId: null, linkedSteps: new Set(),
   expandedSteps: new Set(), traceFilter: null, technical: false,
   lineageCache: null, ta: {boxes: true, labels: "auto", scores: false, view: "boxes", selectedBox: null, invocation: null},
@@ -96,6 +96,35 @@ function setConnection(label, kind = "idle") {
   chip.className = `status-chip ${kind}`;
 }
 
+// ---- Legacy remembered sign-in -------------------------------------------------
+// Keep older browser credentials compatible. New script links sign in with cookies,
+// so reloads and new tabs do not need credentials in JavaScript or browser storage.
+const SESSION_PREFIX = "studio.session.";
+function sessionKey() { return state.backend?.instance_id ? `${SESSION_PREFIX}${state.backend.instance_id}` : null; }
+function rememberedSession() {
+  const key = sessionKey(); if (!key) return {};
+  let viewer = null; let evaluator = null;
+  try { viewer = window.localStorage.getItem(key); } catch { /* storage unavailable */ }
+  try { evaluator = window.sessionStorage.getItem(`${key}.evaluator`); } catch { /* storage unavailable */ }
+  return {viewer, evaluator};
+}
+function rememberSession() {
+  const key = sessionKey(); if (!key) return;
+  try {
+    for (const name of Object.keys(window.localStorage)) if (name.startsWith(SESSION_PREFIX) && name !== key) window.localStorage.removeItem(name);
+    if (state.token) window.localStorage.setItem(key, state.token);
+  } catch { /* storage unavailable: sign-in still works for this page */ }
+  try {
+    if (state.evaluatorToken) window.sessionStorage.setItem(`${key}.evaluator`, state.evaluatorToken);
+    else window.sessionStorage.removeItem(`${key}.evaluator`);
+  } catch { /* storage unavailable */ }
+}
+function forgetSession() {
+  const key = sessionKey(); if (!key) return;
+  try { window.localStorage.removeItem(key); } catch { /* storage unavailable */ }
+  try { window.sessionStorage.removeItem(`${key}.evaluator`); } catch { /* storage unavailable */ }
+}
+
 // ---- Display preferences (never credentials) -------------------------------
 function loadPrefs() {
   try { return JSON.parse(window.localStorage.getItem(PREFS_KEY) || "{}") || {}; } catch { return {}; }
@@ -111,6 +140,12 @@ function setNotice(text, kind = "info") {
   const node = $("#graph-notice");
   node.textContent = text || "";
   node.className = `graph-notice ${kind}${text ? "" : " hidden"}`;
+  // The same message in a banner under the top bar, so connection and link problems are
+  // visible even while "Technical details" is collapsed. `code` spans become selectable.
+  const banner = $("#app-notice");
+  if (!banner) return;
+  banner.replaceChildren(...String(text || "").split("`").map((part, index) => (index % 2 ? el("code", "", part) : document.createTextNode(part))));
+  banner.className = `graph-notice app-notice ${kind}${text ? "" : " hidden"}`;
 }
 
 /** Compatibility handshake. Old backends lack /api/info and are never treated as connected. */
@@ -128,7 +163,6 @@ async function checkBackend() {
     setNotice(`Studio backend at ${location.host} is outdated or not an Investigation Studio (${error.message}). `
       + "It cannot provide the architecture data this page needs. Run `python scripts/studio_ctl.py status` to see instances, "
       + "stop the old one with `python scripts/studio_ctl.py stop --port " + (location.port || "80") + "`, or open the link printed by the newly launched Studio.", "error");
-    $("#connect").disabled = true;
     return false;
   }
 }
@@ -139,25 +173,19 @@ async function redeemTicket(ticket) {
       method: "POST", cache: "no-store", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ticket}),
     });
     if (!response.ok) throw new Error("expired");
-    const payload = await response.json();
-    if (payload.evaluator_token) state.evaluatorToken = payload.evaluator_token;
-    return payload.token || null;
+    // The server sets HttpOnly session cookies; credentials never need a paste field.
+    return true;
   } catch {
-    setConnection("Authentication required", "idle");
-    setNotice("This launch link has expired or was already used. Get a fresh one with `python scripts/studio_ctl.py url`, or paste the viewer token.", "warning");
-    return null;
+    // An existing browser session can still open an already-used launch link.
+    return false;
   }
 }
 
-async function connect() {
+async function connect(credential = "") {
   if (!state.backend && !(await checkBackend())) return;
-  state.token = $("#token").value.trim();
-  if (!state.token) {
-    setConnection("Authentication required", "idle");
-    setNotice("Enter the viewer token, or open a link from `python scripts/studio_ctl.py url`.", "warning");
-    return;
-  }
+  state.token = credential;
   const generation = ++state.connectGeneration;
+  state.connected = false;
   setConnection("Connecting", "idle");
   try {
     await refreshRunList();
@@ -165,8 +193,10 @@ async function connect() {
     if (generation !== state.connectGeneration) return;
     state.token = "";
     if (error.status === 401) {
-      setConnection("Invalid token", "failed");
-      setNotice(`The token was rejected by the Studio at ${location.host}. Each Studio instance has its own token; get a fresh link with \`python scripts/studio_ctl.py url\`.`, "error");
+      forgetSession();
+      setConnection("Open run link", "idle");
+      setNotice("Open the visualization link printed by your run script to connect automatically. "
+        + `To reopen this Studio, run \`python scripts/studio_ctl.py --runs-dir <runs dir> url --port ${location.port || "80"} --open\`.`, "info");
     } else {
       setConnection("Connection failed", "failed");
       setNotice(`Could not reach the Studio API: ${error.message}`, "error");
@@ -175,9 +205,17 @@ async function connect() {
     return;
   }
   setConnection("Connected", "live");
-  $("#token").value = "";
+  state.connected = true;
+  try { state.evaluatorAccess = (await (await api("/api/session", {evaluator: true})).json()).evaluator; } catch { state.evaluatorAccess = false; }
+  rememberSession();
   await loadConfiguredArchitecture();
+  if ($("#bench-explorer")?.open) window.StudioBenchmarks.loadCatalog();
+  window.StudioDemos.load();
+  if (state.pendingDemo) { window.StudioDemos.apply(state.pendingDemo); state.pendingDemo = null; }
   if (state.pendingRun) return selectPendingRun(generation);
+  // A run chosen while connecting (explorer, history, run menu) wins over the default.
+  if (state.runId) return;
+  if (state.runs.length) return loadRun(state.runs[0].run_id);
   showScope("configured");
   if (!state.configured) setNotice("Connected. This Studio has no readable multi-agent configuration, so a generic preview is shown.", "warning");
   else if (state.runs.length) setNotice(`Connected. Select one of ${state.runs.length} run(s) from the menu to load its recorded topology, events, and evidence.`, "info");
@@ -189,6 +227,12 @@ async function refreshRunList() {
   state.runs = payload.runs || [];
   const select = $("#run-select");
   const current = state.runId || state.pendingRun;
+  const signature = JSON.stringify(state.runs.map((run) => [run.run_id, run.status, run.event_count]));
+  if (signature === state.runListSignature && select.options.length > 1) {
+    if (current && state.runs.some((run) => run.run_id === current)) select.value = current;
+    return;
+  }
+  state.runListSignature = signature;
   select.replaceChildren(new Option(state.runs.length ? "Select a run" : "No runs yet", ""));
   for (const run of state.runs) {
     const option = el("option", "", `${run.run_id} · ${run.status || "RUNNING"} · ${run.event_count || 0} events`);
@@ -253,8 +297,13 @@ async function loadRun(runId) {
   state.selectedNode = null; state.selectedEdge = null; state.activityCache = null; state.evidenceKey = null;
   state.reference = null; state.referenceKey = null; state.answerCache = null; state.storyCache = null;
   state.selectedStepId = null; state.linkedSteps = new Set(); state.expandedSteps = new Set(); state.traceFilter = null;
+  // A later selection supersedes this load: its response must never overwrite newer state.
+  const generation = (state.loadGeneration = (state.loadGeneration || 0) + 1);
+  state.snapshot = null; state.events = []; state.eventIndex = new Map();
   try {
-    state.snapshot = await (await api(`/api/runs/${encodeURIComponent(runId)}/snapshot`)).json();
+    const snapshot = await (await api(`/api/runs/${encodeURIComponent(runId)}/snapshot`)).json();
+    if (generation !== state.loadGeneration || state.runId !== runId) return;
+    state.snapshot = snapshot;
     setEvents(state.snapshot.events || []);
     state.topology = state.snapshot.topology || null;
     if (state.pendingEvent && state.eventIndex.has(state.pendingEvent)) {
@@ -278,6 +327,7 @@ async function loadRun(runId) {
     fetchReference();
     startStream();
   } catch (error) {
+    if (generation !== state.loadGeneration) return;
     setConnection(error.status === 404 ? "Run unavailable" : "Run failed to load", "failed");
     setNotice(error.status === 404 ? `Run “${runId}” was not found in this Studio's runs directory.` : `Could not load run “${runId}”: ${error.message}`, "error");
     if (error.status === 401) { setConnection("Invalid token", "failed"); }
@@ -305,6 +355,17 @@ function isVisible(eventId) {
   return count >= state.events.length || state.events.indexOf(event) < count;
 }
 
+function updateRunConnection() {
+  const terminalEvent = state.events.findLast((event) => ["RUN_COMPLETED", "RUN_FAILED", "RUN_CANCELLED"].includes(event.event_type));
+  const status = terminalEvent
+    ? {RUN_COMPLETED: "COMPLETED", RUN_FAILED: "FAILED", RUN_CANCELLED: "CANCELLED"}[terminalEvent.event_type]
+    : state.snapshot?.state?.status || state.snapshot?.final?.run_status;
+  if (terminalStates.has(status)) {
+    setConnection(`Run ${status.toLowerCase()} · recorded`, status === "FAILED" ? "failed" : status === "COMPLETED" ? "completed" : "idle");
+    if (status === "FAILED") setNotice("This recorded run failed. Opening it replays saved events; it does not restart the investigation. Start a fresh run after the required services are ready.", "error");
+  } else setConnection("Run loaded · live stream", "live");
+}
+
 async function startStream() {
   if (!state.runId) return;
   const controller = new AbortController();
@@ -312,7 +373,7 @@ async function startStream() {
   const last = state.events.at(-1)?.sequence ?? -1;
   try {
     const response = await api(`/api/runs/${encodeURIComponent(state.runId)}/stream?cursor=${last}`, {signal: controller.signal});
-    setConnection("Run loaded · live stream", "live");
+    updateRunConnection();
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
@@ -343,9 +404,14 @@ function acceptEvent(event) {
   const appended = !state.events.length || state.events.at(-1).sequence < event.sequence;
   if (appended) { state.events.push(event); state.eventIndex.set(event.event_id, event); }
   else setEvents([...state.events, event]);
+  updateRunConnection();
   if (state.live) { state.replayIndex = state.events.length; state.pulseQueue.push(event.event_id); }
   if (referencesUnknownNode(event)) scheduleTopologyRefresh();
-  if (["RUN_COMPLETED", "FINAL_ANSWER_RECORDED", "RUN_FAILED", "RUN_CANCELLED"].includes(event.event_type)) refreshSnapshot().then(fetchReference);
+  if (["RUN_COMPLETED", "FINAL_ANSWER_RECORDED", "RUN_FAILED", "RUN_CANCELLED"].includes(event.event_type)) {
+    refreshSnapshot().then(fetchReference);
+    // Keep the run menu's "STATUS · N events" label in step with the stream.
+    refreshRunList().catch(() => { /* transient; the next refresh will catch up */ });
+  }
   renderAll();
 }
 
@@ -399,12 +465,26 @@ function renderNow() {
   const activity = activityState();
   const answer = answerState();
   renderHeader(activity); renderFilters(); renderGraph(activity); renderTeam(activity, answer); renderReplay();
-  renderAnswerStrip(answer); renderConfig(); renderEstimateHistory(answer); renderSimpleTeam(activity, answer); renderFocus();
+  renderAnswerStrip(answer); renderConfig(); renderEstimateHistory(answer); renderSimpleTeam(activity, answer); renderFocus(); renderParsec();
   if (state.tab === "log") renderTimeline(); else renderStory();
   renderMemoryTabs(); renderInspector(activity);
   const selected = state.selectedEventId && isVisible(state.selectedEventId) ? state.eventIndex.get(state.selectedEventId) : null;
   renderDetails(selected); renderEvidence(evidenceSelection(selected) || latestEvidenceEvent());
+  window.StudioBenchmarks.renderRun();
   flushPulses();
+}
+
+/** PARSEC-VL view: rebuilt only when the run or the visible prefix changes (replay-safe fold). */
+function renderParsec() {
+  if (!state.parsec || !window.StudioParsec) return;
+  const inRun = state.scope === "run" && state.runId;
+  const key = inRun ? `${state.runId}|${visibleCount()}` : `none|${state.scope}`;
+  if (state.parsecKey === key) return;
+  state.parsecKey = key;
+  const model = inRun ? window.StudioParsec.buildModel(visibleEvents()) : null;
+  state.parsec.update(model);
+  $("#parsec-meta").textContent = model && model.available
+    ? `${model.policy ? model.policy.toUpperCase() : "scheduler"} · ${model.tasks.length} scheduler task(s) · ${model.plans.length} plan(s)` : "";
 }
 
 /** Answer state for the visible prefix (cached per prefix length). */
@@ -1074,8 +1154,9 @@ async function renderEvidence(selection) {
   // Load every asset before touching the DOM so a slow response for an
   // earlier selection can never replace the current one.
   let sourceUrl = null; let derivedUrl = null; let derivedError = false;
-  if (sourceId) { try { sourceUrl = await artifactUrl(sourceId); } catch { sourceUrl = null; } }
-  if (ref) { try { derivedUrl = await artifactUrl(ref); } catch { derivedError = true; } }
+  const evidenceRun = state.runId;
+  if (sourceId) { try { sourceUrl = await artifactUrl(sourceId, evidenceRun); } catch { sourceUrl = null; } }
+  if (ref) { try { derivedUrl = await artifactUrl(ref, evidenceRun); } catch { derivedError = true; } }
   if (token !== state.evidenceToken) return;
 
   const stage = $("#image-stage"); const derived = $("#derived-stage"); const facts = $("#evidence-facts");
@@ -1197,16 +1278,27 @@ function mapBox(box, width, height, coordinateSystem, metadata) {
   return x2 > x1 && y2 > y1 ? [x1, y1, x2, y2] : null;
 }
 
-async function artifactUrl(artifactId) {
+async function artifactUrl(artifactId, forRun = state.runId) {
+  // Artifact IDs belong to the run they were read from: never request them under a newer run.
+  if (forRun !== state.runId) throw new Error("Run changed before loading artifact");
   if (state.artifactUrls.has(artifactId)) return state.artifactUrls.get(artifactId);
-  const runId = state.runId;
+  const runId = forRun;
   const response = await api(`/api/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifactId)}`);
   const url = URL.createObjectURL(await response.blob());
   if (runId !== state.runId) { URL.revokeObjectURL(url); throw new Error("Run changed while loading artifact"); }
   state.artifactUrls.set(artifactId, url); return url;
 }
 
-function releaseArtifactUrls() { for (const url of state.artifactUrls.values()) URL.revokeObjectURL(url); state.artifactUrls.clear(); }
+function releaseArtifactUrls() {
+  // Detach images that still reference these URLs first: revoking a URL under a loading
+  // image would surface a spurious "file not found" when switching runs.
+  const urls = new Set(state.artifactUrls.values());
+  for (const img of document.querySelectorAll("img[src^='blob:']")) if (urls.has(img.src)) img.removeAttribute("src");
+  for (const url of urls) URL.revokeObjectURL(url);
+  state.artifactUrls.clear();
+  // Images built from revoked URLs must be rebuilt, not reused.
+  const gallery = document.querySelector("#dataset-images"); if (gallery) gallery.dataset.key = "";
+}
 
 // ---- Memory ------------------------------------------------------------------------
 function renderMemoryTabs() {
@@ -1451,7 +1543,8 @@ async function renderToolAction(inv, selection) {
   // Load every image before touching the DOM (a late response must not replace a newer selection).
   const wanted = [input, ...outputs, root].filter((n) => n?.artifactId).map((n) => n.artifactId);
   const urls = new Map();
-  for (const id of new Set(wanted)) { try { urls.set(id, await artifactUrl(id)); } catch { /* shown as unavailable */ } }
+  const wantedRun = state.runId;
+  for (const id of new Set(wanted)) { try { urls.set(id, await artifactUrl(id, wantedRun)); } catch { /* shown as unavailable */ } }
   if (token !== state.evidenceToken) return;
 
   const isZoom = /zoom|crop/i.test(inv.tool || ""); const det = inv.detections;
@@ -1508,7 +1601,15 @@ async function renderToolAction(inv, selection) {
     const note = isZoom ? (inv.roi?.verified ? `Crop of input pixels [${inv.roi.cropBox.join(", ")}] (${inv.roi.method === "recorded" ? "recorded by the capability" : "reconstructed with the tool's crop rule"}; verified against the returned ${out.width}×${out.height} crop).`
       : `Crop geometry unverified: ${inv.roi?.reason || "missing transform metadata"}. The crop is shown without alignment.`) : null;
     outputFigure = taFigure(isZoom ? "Actual zoomed image" : "Actual output", out, [], {note});
-  } else outputFigure = taFigure("Actual output", null, [], {placeholder: "This tool returned no image; see the structured result below."});
+  } else {
+    const output = state.eventIndex.get(inv.resultEventId)?.payload?.canonical_result;
+    const transcript = inv.tool === "OCR_Tool" && typeof output?.text === "string";
+    outputFigure = taFigure(
+      transcript ? "Recognized text" : "Actual output", null, [],
+      {placeholder: transcript ? output.text || "No text recognized." : "This tool returned no image."},
+    );
+    if (transcript) outputFigure.classList.add("ta-transcript");
+  }
   grid.append(outputFigure);
   host.append(grid);
 
@@ -1536,6 +1637,31 @@ async function renderToolAction(inv, selection) {
     }
   }
   if (isZoom && inv.roi) row("Crop", inv.roi.verified ? `[${inv.roi.cropBox.join(", ")}] px of ${input?.registryId}, padding ${inv.roi.padding} (0-1000 scale)` : `unverified — ${inv.roi.reason}`);
+  if (inv.status === "completed") {
+    const result = state.eventIndex.get(inv.resultEventId)?.payload?.canonical_result;
+    if (result && inv.tool === "Depth_Estimation_Tool") {
+      if (Array.isArray(result.depth_shape)) row("Depth map", result.depth_shape.join(" × "));
+      row("Depth units", result.units);
+      row("Depth binding", result.binding);
+    }
+    if (result && inv.tool === "Camera_Trajectory_Tool") {
+      row("Camera frame", result.coordinate_system);
+      row("Reference image", result.reference_image_id);
+      if (Array.isArray(result.image_ids)) row("Camera views", result.image_ids.join(", "));
+      row("Trajectory", result.text_summary);
+    }
+    if (result && /Search_Tool|Webpage_Visit_Tool/.test(inv.tool)) {
+      row("Retrieved text", result.text);
+      if (Array.isArray(result.urls)) row("Sources", result.urls.join("\n"));
+      if (Array.isArray(result.matches)) row("Visual matches", result.matches.map((item) => [item.title, item.source_url].filter(Boolean).join(" · ")).join("\n"));
+      if (Array.isArray(result.pages)) row("Inspected pages", result.pages.map((item) => [item.url, item.summary || item.error].filter(Boolean).join(" · ")).join("\n"));
+    }
+    if (result && inv.tool === "Python_Coding_Agent_Tool") {
+      row("Generated code", result.execution_code || result.generated_code);
+      row("Printed output", result.printed_output);
+      row("Execution error", result.execution_error || result.generation_error);
+    }
+  }
   for (const note of inv.notes) row("Note", note);
   row("Agent's interpretation", step ? (step.interpretation?.length ? step.interpretation.map(([k, v]) => `${k}: ${v}`).join("\n") : "No interpretation of this result was recorded.") : null);
   row("Next", step?.next ? `${agentLabel(inv.agent)} ${step.next}.` : null);
@@ -1580,8 +1706,10 @@ function visualThumbs(step) {
 }
 
 async function hydrateThumbs(host) {
+  const thumbRun = state.runId;
   for (const img of host.querySelectorAll("img[data-thumb]")) {
-    try { const url = await artifactUrl(img.dataset.thumb); if (img.isConnected) img.src = url; } catch { /* unavailable */ }
+    if (thumbRun !== state.runId) return;
+    try { const url = await artifactUrl(img.dataset.thumb, thumbRun); if (img.isConnected) img.src = url; } catch { /* unavailable */ }
   }
 }
 
@@ -1597,7 +1725,7 @@ const GT_TEXT = {
 async function fetchReference() {
   if (state.scope !== "run" || !state.runId) return;
   const terminal = TERMINAL.has(state.snapshot?.state?.status || state.snapshot?.final?.run_status || "");
-  const key = `${state.runId}|${terminal}|${state.evaluatorToken ? "e" : "v"}`;
+  const key = `${state.runId}|${terminal}|${state.evaluatorAccess ? "e" : "v"}`;
   if (key === state.referenceKey || state.referenceLoading) return;
   state.referenceLoading = true;
   const runId = state.runId;
@@ -1609,9 +1737,134 @@ async function fetchReference() {
   } finally { state.referenceLoading = false; renderAll(); }
 }
 
+const datasetDomains = {
+  perception: "Grounded perception", search: "Visual search and deep research",
+  vqa: "General VQA and hallucination", spatial: "Spatial reasoning", additional: "Additional benchmarks",
+};
+const datasetTypes = {
+  integer_count: "Counting", boxes: "Bounding-box grounding", masks: "Segmentation",
+  choice: "Multiple choice", yes_no: "Yes or no", text: "Open-ended", mixed: "Mixed spatial reasoning",
+  ocr: "OCR and document reasoning", chart: "Chart reasoning",
+};
+
+function answerText(value) { return value !== null && typeof value === "object" ? JSON.stringify(value) : String(value); }
+
+let datasetCatalog = [];
+const datasetChoice = () => datasetCatalog.find((row) => row.dataset_id === $("#dataset-select").value);
+function describeDataset() {
+  const row = datasetChoice();
+  if (!row) return;
+  $("#dataset-status").textContent = [
+    datasetTypes[row.task_type] || row.task_type, row.split,
+    row.data_status === "TABLE_PRESENT" ? "Local TSV found" : "Local data missing",
+    row.official_metrics, `Judge: ${row.judge_requirement}`,
+    `Services: ${row.service_dependencies.join(", ")}`,
+  ].filter(Boolean).join(" · ");
+  $("#dataset-preview").replaceChildren();
+  $("#dataset-command-label").classList.add("hidden");
+}
+
+async function loadDatasetCatalog() {
+  try {
+    datasetCatalog = (await (await api("/api/datasets")).json()).datasets;
+    const select = $("#dataset-select");
+    select.replaceChildren();
+    for (const [domain, label] of Object.entries(datasetDomains)) {
+      const group = el("optgroup"); group.label = label;
+      for (const row of datasetCatalog.filter((r) => r.research_domain === domain)) {
+        const option = el("option", "", row.display_name); option.value = row.dataset_id;
+        group.append(option);
+      }
+      if (group.children.length) select.append(group);
+    }
+    if (datasetCatalog.some((row) => row.dataset_id === "FSC147_val")) select.value = "FSC147_val";
+    describeDataset();
+  } catch (error) { $("#dataset-status").textContent = error.message; }
+}
+
+let datasetPreviewRequest = 0;
+async function previewDataset(event) {
+  event.preventDefault();
+  const request = ++datasetPreviewRequest;
+  describeDataset();
+  const row = datasetChoice();
+  if (!row) return;
+  const params = new URLSearchParams({row: $("#dataset-row").value});
+  if ($("#dataset-index").value.trim()) params.set("index", $("#dataset-index").value.trim());
+  try {
+    const result = await (await api(`/api/datasets/${encodeURIComponent(row.dataset_id)}/preview?${params}`)).json();
+    if (request !== datasetPreviewRequest || row !== datasetChoice()) return;
+    const host = $("#dataset-preview");
+    let index = 0;
+    for (const part of result.parts) {
+      if (part.type === "text") { host.append(el("p", "", part.value)); continue; }
+      const label = `Image ${++index}`;
+      if (!part.value) { host.append(el("p", "muted", `${label} · remote image`)); continue; }
+      const image = el("img"); image.src = part.value; image.alt = label; host.append(image);
+    }
+    $("#dataset-status").textContent += ` · ${result.rows} rows · Index ${result.task.dataset_index}`;
+    const workers = Number($("#dataset-workers").value);
+    const flags = [`--num-agents ${workers}`, `--tool-scheduler ${$("#dataset-scheduler").value}`];
+    if ($("#dataset-scheduler").value === "e5") flags.push(`--performance-profile ${$("#dataset-profile").value}`);
+    flags.push($("#dataset-memory").checked ? "--worker-memory" : "--no-worker-memory");
+    flags.push($("#dataset-peer").checked ? "--peer-communication" : "--no-peer-communication");
+    $("#dataset-command").value = [result.command, ...flags].join(" ");
+    $("#dataset-command-label").classList.remove("hidden");
+  } catch (error) {
+    if (request === datasetPreviewRequest && row === datasetChoice()) $("#dataset-status").textContent = error.message;
+  }
+}
+
+$("#dataset-browser").addEventListener("toggle", (event) => {
+  if (event.target.open && !datasetCatalog.length) loadDatasetCatalog();
+});
+$("#dataset-select").addEventListener("change", () => { ++datasetPreviewRequest; describeDataset(); });
+$("#dataset-preview-form").addEventListener("submit", previewDataset);
+
+function detectionBoxes(value) {
+  if (typeof value === "string") {
+    try { value = JSON.parse(value.trim().replace(/^```(?:json)?\s*|\s*```$/gi, "")); }
+    catch { return []; }
+  }
+  if (!Array.isArray(value)) return [];
+  const boxes = [];
+  for (const candidate of value) {
+    const box = Array.isArray(candidate) ? candidate : (candidate?.bbox_2d ?? candidate?.bbox_norm1k);
+    if (!Array.isArray(box) || box.length !== 4 || box.some((v) => typeof v !== "number" || !Number.isFinite(v))) continue;
+    const bounds = window.StudioGeometry.clipBox(box, 1000, 1000);
+    if (bounds) boxes.push({bounds, label: candidate?.label ?? candidate?.category_name});
+  }
+  return boxes;
+}
+
+function datasetOverlay(stage, boxes, kind) {
+  if (!boxes.length) return;
+  const make = (tag) => document.createElementNS("http://www.w3.org/2000/svg", tag);
+  const svg = make("svg");
+  svg.setAttribute("viewBox", "0 0 1000 1000");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", kind === "reference" ? "Authorized reference boxes" : "Predicted boxes");
+  svg.classList.add("dataset-overlay", kind);
+  for (const {bounds: [x1, y1, x2, y2], label} of boxes) {
+    const rect = make("rect");
+    for (const [key, value] of Object.entries({x: x1, y: y1, width: x2 - x1, height: y2 - y1})) rect.setAttribute(key, value);
+    if (label) { const title = make("title"); title.textContent = label; rect.append(title); }
+    svg.append(rect);
+  }
+  stage.append(svg);
+}
+
+function renderDatasetImages(task, final, reference) {
+  // Ordered multi-image gallery, per-image overlays, and per-image tool evidence (benchmarks.js).
+  window.StudioBenchmarks.renderGallery(task, final, reference);
+}
+
 function renderAnswerStrip(answer) {
   const gtCell = $("#gt-cell"); const estCell = $("#est-cell");
   if (!answer) {
+    renderDatasetImages(null, null, null);
+    $("#as-dataset").textContent = "";
     $("#as-task").textContent = state.scope === "configured" ? "No run selected" : "Connect to inspect a run";
     for (const id of ["#gt-value", "#est-value", "#final-value"]) $(id).textContent = "—";
     $("#gt-note").textContent = "No run selected"; $("#est-note").textContent = "No run selected"; $("#final-note").textContent = "Pending";
@@ -1622,19 +1875,35 @@ function renderAnswerStrip(answer) {
   }
   const manifest = state.snapshot?.manifest || {};
   $("#as-task").textContent = manifest.original_task || eventPayload("TASK_RECEIVED", "original_task") || state.runId;
+  const datasetEvent = state.events.find((event) => event.event_type === "TASK_RECEIVED" && event.payload?.dataset_task);
+  const task = datasetEvent && isVisible(datasetEvent.event_id) ? datasetEvent.payload.dataset_task : null;
+  $("#as-dataset").textContent = task ? [
+    task.dataset, datasetTypes[task.task_type] || task.task_type, `Index ${task.dataset_index}`,
+    `${task.image_count} image${task.image_count === 1 ? "" : "s"}`, task.evidence_category === "FIXTURE" ? "Fixture" : "",
+  ].filter(Boolean).join(" · ") : "";
   // Ground truth (released by the backend only post-run to an evaluator).
-  const ref = state.reference || {state: "LOADING"};
+  const recordedTerminal = TERMINAL.has(state.snapshot?.state?.status || "");
+  const released = state.reference || {state: recordedTerminal ? "LOADING" : "SEALED"};
+  const referenceHidden = datasetEvent && !state.live && !TERMINAL.has(answer.runStatus)
+    && (released.state === "AVAILABLE" || released.official_evaluation);
+  const ref = referenceHidden ? {state: "SEALED"} : released;
   gtCell.dataset.state = ref.state;
   const [value, note] = ref.state === "AVAILABLE" ? [ref.value, "Released for evaluation"] : (GT_TEXT[ref.state] || ["—", ref.label || ""]);
-  $("#gt-value").textContent = value;
+  $("#gt-value").textContent = answerText(value);
   $("#gt-note").textContent = ref.state === "AVAILABLE" ? `${ref.provenance?.reference_source || "Authorized reference"}` : note;
   const prov = $("#gt-provenance"); prov.replaceChildren();
   const rows = Object.entries(ref.provenance || {}).filter(([, v]) => v !== null && v !== undefined && v !== "");
   if (ref.error) rows.push(["error", ref.error]);
+  if (ref.official_evaluation) {
+    const result = ref.official_evaluation;
+    const scope = result.scope === "subset" ? `${result.rows} of ${result.split_rows} rows` : "full split";
+    rows.push(["official evaluation", `${result.status} · ${scope}`]);
+    if (result.metrics) rows.push(["subset metrics", result.metrics]);
+    if (result.row) rows.push(["this row (diagnostic)", result.row]);
+    if (result.judge_model) rows.push(["judge or extractor", result.judge_model]);
+  }
   rows.push(["release policy", "after the run is terminal, evaluator only"]);
   for (const [k, v] of rows) { const row = el("div", "prov-row"); row.append(el("span", "", k.replaceAll("_", " ")), el("span", "", typeof v === "object" ? JSON.stringify(v) : v)); prov.append(row); }
-  $("#evaluator-unlock").textContent = state.evaluatorToken ? "Evaluator access active" : "Unlock evaluator view";
-  $("#evaluator-unlock").disabled = Boolean(state.evaluatorToken);
   // Coordinator estimate (recorded answer state at this replay position only).
   const e = answer.estimate;
   estCell.dataset.status = e.status;
@@ -1646,14 +1915,29 @@ function renderAnswerStrip(answer) {
     : `${Answer.statusText(e.status)} · revision ${e.revision}${at}`;
   // Final answer (separate field; never shown before it is recorded in the visible prefix).
   const final = answer.final;
-  $("#final-value").textContent = final ? (final.value === null ? "Abstained" : String(final.value)) : "—";
+  renderDatasetImages(task, final, ref);
+  $("#final-value").textContent = final ? (final.value === null ? "Abstained" : answerText(final.value)) : "—";
   $("#final-note").textContent = final ? `Recorded at step #${final.sequence}` : "Not recorded at this position";
   const evalLabel = $("#eval-label");
   const evaluation = ref.state === "AVAILABLE" ? ref.evaluation : null;
   if (final && evaluation && evaluation.valid) {
     evalLabel.className = `eval-label ${evaluation.correct ? "correct" : "incorrect"}`;
-    evalLabel.textContent = evaluation.correct ? "Evaluation: Correct" : evaluation.parse_failed ? "Evaluation: Incorrect (unparseable)" : `Evaluation: Incorrect (|error| ${evaluation.absolute_error})`;
+    evalLabel.textContent = evaluation.correct ? "Evaluation: Correct" : evaluation.parse_failed ? "Evaluation: Incorrect (unparseable)"
+      : evaluation.absolute_error === null || evaluation.absolute_error === undefined ? "Evaluation: Incorrect" : `Evaluation: Incorrect (|error| ${evaluation.absolute_error})`;
     evalLabel.title = `Rule: ${evaluation.rule}; parsed prediction ${evaluation.parsed_prediction ?? "none"}; reference ${evaluation.reference}`;
+  } else if (final && ref.official_evaluation) {
+    const official = ref.official_evaluation; const row = official.row || {};
+    const binary = (v) => typeof v === "boolean" || (typeof v === "number" && (v === 0 || v === 1));
+    const verdict = binary(row.hit) ? row.hit : binary(row.exact_match) ? row.exact_match : binary(row.correct) ? row.correct
+      : binary(row.score) ? row.score : null;
+    evalLabel.className = `eval-label${verdict === null ? "" : Number(verdict) ? " correct" : " incorrect"}`;
+    evalLabel.textContent = official.status !== "EVALUATED" ? `Official evaluation ${official.status.toLowerCase()}`
+      : verdict === null ? "Official subset evaluation saved (see metrics)" : `Official evaluation: ${Number(verdict) ? "Correct" : "Incorrect"}`;
+    evalLabel.title = [official.evaluation_scope_note, official.judge_model ? `judge/extractor: ${official.judge_model}` : "rule-based"].filter(Boolean).join(" · ");
+  } else if (final && ref.evaluation_status === "REQUIRES_OFFICIAL_EVALUATION") {
+    evalLabel.className = "eval-label";
+    evalLabel.textContent = "Official evaluation required";
+    evalLabel.title = ref.provenance?.official_metrics || "Metrics are computed by the dataset evaluator";
   } else evalLabel.className = "eval-label hidden";
   const kind = answer.roundKind ? ` (${answer.roundKind.replaceAll("_", " ")}${answer.roundOpen ? "" : ", finished"})` : "";
   $("#as-round").textContent = answer.round ? `Investigation: Round ${answer.round}${kind}` : "Investigation: not started";
@@ -1679,6 +1963,7 @@ function renderConfig() {
   const rows = config ? [
     ["Workers", String(config.num_workers)], ["Coordinator", "1 (always on)"],
     ["Optional worker memory", onOff(config.optional_worker_memory_enabled)],
+    ["Message bus", onOff(config.communication_enabled)],
     ["Peer communication", onOff(config.peer_communication_enabled) + (config.peer_communication_enabled && config.num_workers < 2 ? " (no effect: one worker)" : "")],
     ["Coordinator assignment/reporting", `ON (${config.coordinator_reporting_channel?.replaceAll("_", " ") || "message bus"})`],
     ["Execution mode", config.execution_mode],
@@ -1697,11 +1982,13 @@ function renderConfig() {
   chip("Workers", String(workers || "—"), "neutral");
   const mem = config ? config.optional_worker_memory_enabled : null;
   chip("Memory", mem === null ? "?" : mem ? "● On" : "○ Off", mem === null ? "unknown" : mem ? "on" : "off");
+  const bus = config ? config.communication_enabled : (typeof comm.enabled === "boolean" ? comm.enabled : null);
+  chip("Communication", bus === null ? "?" : bus ? "● On" : "○ Off", bus === null ? "unknown" : bus ? "on" : "off");
   const peer = config ? config.peer_communication_enabled : legacyPeer;
   chip("Peer comm.", peer === null ? "?" : peer ? "● On" : "○ Off", peer === null ? "unknown" : peer ? "on" : "off");
   chip("Coord. reporting", "● On", "on");
   if (config) chip("Estimates", config.coordinator_estimate_updates?.enabled ? "● On" : "○ Off", config.coordinator_estimate_updates?.enabled ? "on" : "off");
-  $("#config-summary").textContent = config ? `${workers} worker(s) · memory ${onOff(mem)} · peer ${onOff(peer)} · ${config.execution_mode}` : "Legacy run: some settings were not recorded";
+  $("#config-summary").textContent = config ? `${workers} worker(s) · memory ${onOff(mem)} · communication ${onOff(bus)} · peer ${onOff(peer)} · ${config.execution_mode}` : "Legacy run: some settings were not recorded";
 }
 
 function planCommand() {
@@ -1709,8 +1996,10 @@ function planCommand() {
   const env = [`STUDIO_NUM_AGENTS=${p.workers}`, `STUDIO_WORKER_MEMORY=${p.memory}`, `STUDIO_PEER_COMMUNICATION=${p.peer}`,
     `STUDIO_EXECUTION_MODE=${p.mode}`, `STUDIO_ESTIMATE_UPDATES=${p.estimates}`];
   if ($("#plan-target").value === "fixture") return `${env.join(" ")} \\\n  ./scripts/run_studio_demo.sh`;
-  const row = Math.max(0, Number($("#plan-row").value) || 0);
-  return `${env.join(" ")} \\\n  ./scripts/run_studio_dataset_task.sh FSC147_val ${row}`;
+  const chosen = window.StudioBenchmarks.selection();
+  const dataset = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(chosen.dataset || "") ? chosen.dataset : "FSC147_val";
+  const row = Math.max(0, Math.floor(Number($("#plan-row").value) || 0));
+  return `${env.join(" ")} \\\n  ./scripts/run_studio_dataset_task.sh ${dataset} ${row}`;
 }
 
 function renderPlan() {
@@ -1956,19 +2245,23 @@ async function bootstrapFragment() {
   const token = params.get("token"); const ticket = params.get("ticket");
   state.pendingRun = params.get("run");
   state.pendingEvent = params.get("event");
-  // Remove credentials from the address bar and history immediately; keep only the run.
-  history.replaceState(null, "", `${location.pathname}${location.search}${state.pendingRun ? `#${new URLSearchParams({run: state.pendingRun})}` : ""}`);
+  // Advisor-demonstration view parameters (no credentials) survive the address-bar cleanup.
+  const demoView = Object.fromEntries(["demo", "kind", "compare", "method", "section", "view", "play", "tab", "session", "mode"].filter((k) => params.get(k)).map((k) => [k, params.get(k)]));
+  state.pendingDemo = Object.keys(demoView).length ? demoView : null;
+  // Remove credentials from the address bar and history immediately; keep only the run and view.
+  const kept = new URLSearchParams({...(state.pendingRun ? {run: state.pendingRun} : {}), ...demoView});
+  history.replaceState(null, "", `${location.pathname}${location.search}${[...kept].length ? `#${kept}` : ""}`);
   showScope("preview");
   setConnection("Not connected", "idle");
   if (!(await checkBackend())) return;
-  const credential = token || (ticket ? await redeemTicket(ticket) : null);
-  if (credential) { $("#token").value = credential; return connect(); }
-  if (!ticket) {
-    setConnection("Authentication required", "idle");
-    setNotice(state.pendingRun
-      ? `Connect to open run “${state.pendingRun}”. Enter the viewer token, or use a link from \`python scripts/studio_ctl.py url\`.`
-      : "Connect to inspect runs: enter the viewer token, or open a link from `python scripts/studio_ctl.py url`.", "info");
-  }
+  // A new ticket sets browser scope exactly, clearing any prior evaluator cookie for
+  // a viewer-only link. Reloads and bare URLs reuse the existing browser session;
+  // older header credentials remain a fallback.
+  const remembered = rememberedSession();
+  const explicit = Boolean(token || ticket);
+  state.evaluatorToken = explicit ? null : (remembered.evaluator || null);
+  const redeemed = ticket ? await redeemTicket(ticket) : false;
+  return connect(token || (redeemed ? "" : remembered.viewer) || "");
 }
 
 function setupTheme() {
@@ -1985,6 +2278,12 @@ function setupGraph() {
     onLayoutChange: () => renderAll(),
   });
   const prefs = loadPrefs();
+  if (window.StudioParsec) {
+    state.parsec = new window.StudioParsec.ParsecView($("#parsec-view"), {
+      onEvidence: (eventId) => { if (isVisible(eventId)) { selectEvent(eventId); document.querySelector(".evidence-panel")?.scrollIntoView({block: "nearest"}); } },
+      loadExperiments: () => api("/api/parsec/experiments").then((response) => response.json()),
+    });
+  }
   state.simple = new SimpleTeamApi.SimpleTeam($("#simple-team"), {
     onAgent: (id) => { const select = $("#story-agent"); select.value = select.value === id ? "" : id; renderAll(); },
     onTool: (agent, tool) => { openStepForNode(`tool:${String(tool).replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 96)}`, agent); renderAll(); },
@@ -2036,8 +2335,6 @@ function setupGraph() {
   });
 }
 
-$("#connect").addEventListener("click", connect);
-$("#token").addEventListener("keydown", (event) => { if (event.key === "Enter") connect(); });
 $("#run-select").addEventListener("change", (event) => { state.pendingRun = null; loadRun(event.target.value); });
 $("#agent-filter").addEventListener("change", (event) => { state.selectedAgent = event.target.value; renderAll(); });
 $("#type-filter").addEventListener("change", renderTimeline);
@@ -2056,14 +2353,6 @@ $("#story-agent").addEventListener("change", renderAll);
 $("#trace-filter-clear").addEventListener("click", () => { state.traceFilter = null; renderAll(); });
 $("#story-minor").addEventListener("change", renderAll);
 $("#est-history-toggle").addEventListener("click", () => $("#estimate-history-panel").scrollIntoView({behavior: "smooth", block: "center"}));
-$("#evaluator-unlock").addEventListener("click", async () => {
-  const value = $("#evaluator-token").value.trim();
-  if (!value) return toast("Enter the evaluator token.");
-  const previous = state.evaluatorToken; state.evaluatorToken = value;
-  try { await api("/api/evaluator/check", {evaluator: true}); $("#evaluator-token").value = ""; state.referenceKey = null; toast("Evaluator access active for this page."); fetchReference(); }
-  catch { state.evaluatorToken = previous; toast("The evaluator token was not accepted."); }
-  renderAll();
-});
 const syncTopbar = () => {
   const top = document.querySelector(".topbar"); const strip = $("#answer-strip");
   document.documentElement.style.setProperty("--topbar-height", `${getComputedStyle(top).position === "sticky" ? top.offsetHeight : 0}px`);
@@ -2083,4 +2372,20 @@ window.setInterval(updateElapsed, 1000);
 setupTheme();
 setupGraph();
 setupPlanner();
+window.StudioBenchmarks.setup();
 bootstrapFragment();
+// Opening another Studio link in an already-open tab changes only the #fragment (no page
+// load), so react to it: a new ticket, token, or run in the fragment is applied here.
+window.addEventListener("hashchange", () => {
+  const params = new URLSearchParams(location.hash.slice(1));
+  if (params.has("ticket") || params.has("token") || (params.get("run") && params.get("run") !== state.runId)) bootstrapFragment();
+  else if (params.get("demo") || params.get("section") || params.get("view")) window.StudioDemos.apply(Object.fromEntries(params));
+});
+// New runs appear in the run menu on their own while this page is open and signed in.
+window.setInterval(() => {
+  if (state.connected && !document.hidden) {
+    refreshRunList().then(() => {
+      if (!state.runId && !state.pendingRun && state.runs.length) loadRun(state.runs[0].run_id);
+    }).catch(() => { /* transient */ });
+  }
+}, 5000);

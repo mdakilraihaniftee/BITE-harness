@@ -12,6 +12,7 @@ import os.path as osp
 import pandas as pd
 import validators
 
+from .local_access import require_download_permission
 from .image_base import ImageBaseDataset
 from .hf_release import HF_SPLITS, load_hf_split
 from .utils.judge_cache import require_judge
@@ -87,6 +88,7 @@ def _resolve_to_local_path(s):
             os.makedirs(img_root, exist_ok=True)
             tgt = osp.join(img_root, md5(s) + suffix)
             if not osp.exists(tgt):
+                require_download_permission(tgt)
                 download_file(s, tgt)
             return tgt
     return s

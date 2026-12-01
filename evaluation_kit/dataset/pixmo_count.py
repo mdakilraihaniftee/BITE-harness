@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
 
+from .local_access import require_download_permission
 from .image_vqa import ImageVQADataset
 from ..smp import *
 from ..smp.file import LMUDataRoot, get_intermediate_file_path
@@ -90,6 +91,7 @@ class PixmoCount(ImageVQADataset):
     def load_data(self, dataset):
         tsv_path = osp.join(LMUDataRoot(), f'{dataset}.tsv')
         if not osp.exists(tsv_path):
+            require_download_permission(tsv_path)
             build_pixmo_count_tsv(tsv_path, split=dataset.rsplit('_', 1)[1])
         return super().load_data(dataset)
 

@@ -2,6 +2,7 @@
 import pandas as pd
 from abc import abstractmethod
 from ..smp import *
+from .local_access import require_download_permission
 from .hf_release import HF_DATASET_MD5, HF_SPLITS, ensure_hf_images, hf_tsv_url
 
 
@@ -131,6 +132,7 @@ class ImageBaseDataset:
                 pass
             else:
                 warnings.warn(f'The tsv file is in {data_root}, but the md5 does not match, will re-download')
+                require_download_permission(data_path)
                 download_file(url, data_path)
                 update_flag = True
         else:
@@ -142,6 +144,7 @@ class ImageBaseDataset:
                 import shutil
                 shutil.move(data_path_legacy, data_path)
             else:
+                require_download_permission(data_path)
                 download_file(url, data_path)
                 update_flag = True
 

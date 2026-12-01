@@ -16,9 +16,11 @@
       <div><strong>Investigation Studio</strong><small>OpenVLHarness</small></div>
     </div>
     <div class="connection-controls">
-      <label class="token-field"><span>Viewer token</span><input id="token" type="password" autocomplete="off" placeholder="Required"></label>
-      <button id="connect" class="primary">Connect</button>
       <label><span class="sr-only">Select run</span><select id="run-select" disabled><option>Select a run</option></select></label>
+      <div id="view-switch" class="segmented view-switch hidden" role="radiogroup" aria-label="Presentation or technical view">
+        <button type="button" role="radio" data-view="advisor" aria-checked="true" title="Simplified research presentation">Advisor View</button>
+        <button type="button" role="radio" data-view="technical" aria-checked="false" title="Complete Investigation Studio">Technical View</button>
+      </div>
       <span id="connection-state" class="status-chip idle">Disconnected</span>
       <div class="segmented theme-switch" role="radiogroup" aria-label="Color theme">
         <button type="button" role="radio" data-theme-choice="light" aria-checked="false" title="Light theme">Light</button>
@@ -29,10 +31,79 @@
   </header>
 
   <main>
+    <!-- Connection and link problems are shown here, never only inside a collapsed section. -->
+    <div id="app-notice" class="graph-notice app-notice hidden" role="status" aria-live="polite"></div>
+
+    <section id="advisor-view" class="advisor-view hidden" aria-label="Advisor View"></section>
+
+    <details id="demo-panel" class="panel bench-explorer hidden" open>
+      <summary class="panel-heading"><div><p class="eyebrow">Advisor demonstrations</p><h2>PARSEC-VL in five investigations</h2></div><span id="demo-status" class="muted">Recorded replay · switch methodologies without editing code</span></summary>
+      <div class="bench-body">
+        <nav id="demo-nav" class="bench-domains" aria-label="Demonstrations"></nav>
+        <div id="demo-body" class="demo-body"></div>
+        <div id="demo-compare" class="demo-compare" aria-live="polite"></div>
+      </div>
+    </details>
+
+    <details id="bench-explorer" class="panel bench-explorer" open>
+      <summary class="panel-heading"><div><p class="eyebrow">Downstream benchmarks</p><h2>Benchmark explorer</h2></div><span id="bench-coverage" class="muted" role="status">Connect to load the benchmark catalog.</span></summary>
+      <div class="bench-body">
+        <nav id="bench-domains" class="bench-domains" aria-label="Benchmark groups"></nav>
+        <div id="bench-list" class="bench-list" aria-label="Benchmarks"></div>
+        <section id="bench-detail" class="bench-detail hidden" aria-label="Selected benchmark">
+          <header id="bench-meta" class="bench-meta"></header>
+          <form class="dataset-fields bench-launch" aria-label="Launch configuration">
+            <label>Workers <select id="bench-workers"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
+            <label>Scheduler <select id="bench-scheduler"><option>off</option><option>e0</option><option>e1</option><option>e2</option><option>e3</option><option>e4</option><option selected>e5</option></select></label>
+            <label>E5 profile <select id="bench-profile"><option>baseline</option><option>optimized</option><option selected>further</option></select></label>
+            <label class="check"><input id="bench-memory" type="checkbox" checked> Memory</label>
+            <label class="check"><input id="bench-peer" type="checkbox" checked> Peer communication</label>
+            <label class="check"><input id="bench-estimates" type="checkbox" checked> Coordinator updates</label>
+            <button id="bench-refresh" type="button" class="quiet">Refresh</button>
+          </form>
+          <div id="bench-examples" class="bench-examples"></div>
+          <section id="bench-preview" class="bench-preview hidden" aria-label="Example preview"></section>
+        </section>
+      </div>
+    </details>
+
+    <details id="run-history" class="panel bench-explorer">
+      <summary class="panel-heading"><div><p class="eyebrow">Recorded runs</p><h2>Run history and comparison</h2></div></summary>
+      <div class="dataset-fields hist-filters">
+        <label>Benchmark <select id="hist-benchmark"></select></label>
+        <label>Domain <select id="hist-domain"></select></label>
+        <label>Task type <select id="hist-type"></select></label>
+        <label>Status <select id="hist-status"></select></label>
+        <label>Workers <select id="hist-workers"></select></label>
+        <label>Scheduler <select id="hist-scheduler"></select></label>
+      </div>
+      <div id="hist-table" class="bench-examples"></div>
+      <div id="hist-compare" class="bench-examples"></div>
+    </details>
+
+    <details id="dataset-browser" class="panel dataset-browser">
+      <summary class="panel-heading"><h2>Dataset tasks</h2></summary>
+      <form id="dataset-preview-form" class="dataset-fields">
+        <label>Dataset <select id="dataset-select" required></select></label>
+        <label>Row <input id="dataset-row" type="number" min="0" value="0" required></label>
+        <label>Stable index <input id="dataset-index" type="text" placeholder="Optional"></label>
+        <label>Workers <input id="dataset-workers" type="number" min="1" max="4" value="2" required></label>
+        <label>Scheduler <select id="dataset-scheduler"><option>off</option><option>e0</option><option>e1</option><option>e2</option><option>e3</option><option>e4</option><option selected>e5</option></select></label>
+        <label>Profile <select id="dataset-profile"><option>baseline</option><option>optimized</option><option selected>further</option></select></label>
+        <label class="check"><input id="dataset-memory" type="checkbox" checked> Memory</label>
+        <label class="check"><input id="dataset-peer" type="checkbox" checked> Peer communication</label>
+        <button type="submit">Preview task</button>
+      </form>
+      <p id="dataset-status" class="muted" role="status"></p>
+      <div id="dataset-preview" class="dataset-preview"></div>
+      <label id="dataset-command-label" class="dataset-command hidden">Run in a terminal
+        <input id="dataset-command" readonly>
+      </label>
+    </details>
 
     <!-- Persistent answer status: ground truth, coordinator estimate, and final answer are separate fields. -->
     <section id="answer-strip" class="answer-strip" aria-label="Answer status">
-      <div class="as-task"><span class="as-label">Original task</span><strong id="as-task">—</strong></div>
+      <div class="as-task"><span class="as-label">Original task</span><strong id="as-task">—</strong><span id="as-dataset" class="as-note"></span></div>
       <div class="as-cell as-gt" id="gt-cell" data-state="NOT_AVAILABLE">
         <span class="as-label">Ground truth</span>
         <strong id="gt-value">—</strong>
@@ -42,8 +113,6 @@
           <div class="as-pop-body">
             <div id="gt-provenance" class="prov-list"></div>
             <p class="muted" id="gt-policy">References are released only after the run reaches a terminal state, and only to an authorized evaluator. They are never shown to agents.</p>
-            <label class="evaluator-field"><span>Evaluator token</span><input id="evaluator-token" type="password" autocomplete="off" placeholder="Optional"></label>
-            <button type="button" id="evaluator-unlock">Unlock evaluator view</button>
           </div>
         </details>
       </div>
@@ -62,6 +131,16 @@
       <div class="as-meta"><span id="as-round">Investigation: —</span><span id="as-evidence">Evidence received: —</span><span id="as-status">Status: —</span></div>
     </section>
 
+    <details id="dataset-evidence" class="panel dataset-browser hidden" open>
+      <summary class="panel-heading"><h2>Input images and visual evidence</h2></summary>
+      <div id="dataset-images" class="dataset-preview"></div>
+    </details>
+
+    <details id="search-evidence" class="panel dataset-browser hidden" open>
+      <summary class="panel-heading"><div><p class="eyebrow">External evidence</p><h2>Search and webpage evidence</h2></div><span id="search-meta" class="muted"></span></summary>
+      <div id="search-list" class="search-list"></div>
+    </details>
+
     <!-- Simple view: one picture of who is working, with the tools each agent used. -->
     <section class="panel simple-team-panel" aria-labelledby="simple-team-title">
       <div class="panel-heading">
@@ -72,6 +151,12 @@
     </section>
 
 
+
+    <!-- PARSEC-VL: parallel execution timeline, plan/DAG, budget/resources, recorded comparisons. -->
+    <details class="panel parsec-panel" id="parsec-panel" open>
+      <summary class="panel-heading"><div><p class="eyebrow">PARSEC-VL</p><h2 id="parsec-title">Parallel execution</h2></div><span id="parsec-meta" class="muted"></span></summary>
+      <div id="parsec-view" class="parsec-view"><p class="pv-empty">Select a run.</p></div>
+    </details>
 
     <section class="workspace">
       <section class="panel story-panel">
@@ -294,7 +379,12 @@
   <script src="/static/story.js" defer></script>
   <script src="/static/team-view.js" defer></script>
   <script src="/static/simple-team.js" defer></script>
+  <script src="/static/parsec-view.js" defer></script>
   <script src="/static/architecture-graph.js" defer></script>
+  <script src="/static/benchmarks.js" defer></script>
+  <script src="/static/demos.js" defer></script>
+  <script src="/static/advisor-flow.js" defer></script>
+  <script src="/static/advisor.js" defer></script>
   <script src="/static/app.js" defer></script>
 </body>
 </html>

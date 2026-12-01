@@ -1,4 +1,4 @@
-"""Serve the authenticated OpenVLHarness Investigation Studio."""
+"""Serve the Investigation Studio with automatic browser sign-in."""
 
 from __future__ import annotations
 
@@ -44,8 +44,12 @@ def create_app(
     evaluator_token: str | None = None,
     reference_dir: str | Path | None = None,
     dataset_loader=None,
+    experiments_dir: str | Path | None = None,
 ) -> FastAPI:
     root = Path(runs_directory).resolve()
+    # Recorded PARSEC-VL benchmark summaries (read-only; never executed from the UI).
+    experiments_root = Path(experiments_dir or os.getenv("STUDIO_EXPERIMENTS_DIR")
+                            or Path(__file__).resolve().parents[2] / "results/reference").resolve()
     root.mkdir(parents=True, exist_ok=True)
     if not viewer_token:
         raise ValueError("A nonempty Studio viewer token is required")
@@ -59,6 +63,11 @@ def create_app(
         Path(reference_dir).resolve() if reference_dir else root / ".references",
         dataset_loader=dataset_loader,
     )
+    from .benchmarks import BenchmarkIndex
+    from .demos import DemoIndex
+
+    benchmark_index = BenchmarkIndex(root, dataset_loader=dataset_loader)
+    demo_index = DemoIndex(root)
     tickets: dict[str, tuple[float, tuple[str, ...]]] = {}
     tickets_lock = threading.Lock()
     static = Path(__file__).with_name("static")
@@ -71,13 +80,16 @@ def create_app(
 
     def authorize(
         x_studio_token: Annotated[str | None, Header()] = None,
+        request: Request = None,
     ) -> None:
-        if x_studio_token is None or not secrets.compare_digest(
-            x_studio_token, viewer_token
+        credential = x_studio_token or (request.cookies.get(f"studio_viewer_{instance}") if request else None)
+        if credential is None or not secrets.compare_digest(
+            credential, viewer_token
         ):
             raise HTTPException(status_code=401, detail="Invalid Studio viewer token")
 
-    def is_evaluator(value: str | None) -> bool:
+    def is_evaluator(value: str | None, request: Request = None) -> bool:
+        value = value or (request.cookies.get(f"studio_evaluator_{instance}") if request else None)
         return bool(
             evaluator_token
             and value is not None
@@ -121,6 +133,7 @@ def create_app(
     async def mint_ticket(
         payload: Annotated[dict[str, Any] | None, Body()] = None,
         x_studio_evaluator_token: Annotated[str | None, Header()] = None,
+        request: Request = None,
     ):
         ttl = 600
         if isinstance(payload, dict) and isinstance(payload.get("ttl_seconds"), int):
@@ -128,7 +141,7 @@ def create_app(
         scopes: tuple[str, ...] = ()
         if isinstance(payload, dict) and "evaluator" in (payload.get("scopes") or []):
             # Only an evaluator can delegate evaluator access to a browser.
-            if not is_evaluator(x_studio_evaluator_token):
+            if not is_evaluator(x_studio_evaluator_token, request):
                 raise HTTPException(status_code=403, detail="Evaluator scope requires the evaluator token")
             scopes = ("evaluator",)
         ticket = secrets.token_urlsafe(24)
@@ -142,8 +155,12 @@ def create_app(
         return {"ticket": ticket, "expires_in": ttl, "scopes": list(scopes)}
 
     @app.post("/api/launch-tickets/redeem")
-    async def redeem_ticket(payload: Annotated[dict[str, Any], Body()]):
-        """Exchange a single-use launch ticket for the viewer token (kept in page memory)."""
+    async def redeem_ticket(
+        payload: Annotated[dict[str, Any], Body()],
+        response: Response = None,
+        request: Request = None,
+    ):
+        """Sign in automatically when a script's launch link opens in a browser."""
         ticket = payload.get("ticket") if isinstance(payload, dict) else None
         with tickets_lock:
             entry = tickets.pop(ticket, None) if isinstance(ticket, str) else None
@@ -154,7 +171,25 @@ def create_app(
         result: dict[str, Any] = {"token": viewer_token}
         if "evaluator" in entry[1] and evaluator_token:
             result["evaluator_token"] = evaluator_token
+        if response is not None:
+            options = {
+                "httponly": True,
+                "samesite": "strict",
+                "secure": bool(request and request.url.scheme == "https"),
+            }
+            response.set_cookie(f"studio_viewer_{instance}", viewer_token, **options)
+            if "evaluator_token" in result:
+                response.set_cookie(f"studio_evaluator_{instance}", evaluator_token, **options)
+            else:
+                response.delete_cookie(f"studio_evaluator_{instance}", **options)
         return result
+
+    @app.get("/api/session", dependencies=[Depends(authorize)])
+    async def browser_session(
+        x_studio_evaluator_token: Annotated[str | None, Header()] = None,
+        request: Request = None,
+    ):
+        return {"authenticated": True, "evaluator": is_evaluator(x_studio_evaluator_token, request)}
 
     @app.get("/api/architecture", dependencies=[Depends(authorize)])
     async def architecture():
@@ -178,6 +213,98 @@ def create_app(
                 "reason": f"Configuration could not be read: {type(exc).__name__}",
             }
         return {"available": True, "topology": topology}
+
+    @app.get("/api/parsec/experiments", dependencies=[Depends(authorize)])
+    async def parsec_experiments():
+        from ..parsec_vl.report import load_comparisons
+
+        return {"experiments": load_comparisons(experiments_root), "directory": experiments_root.name}
+
+    @app.get("/api/datasets", dependencies=[Depends(authorize)])
+    def datasets():
+        from evaluation_kit.dataset.parsec import catalog
+
+        return {"datasets": catalog()}
+
+    @app.get("/api/datasets/{dataset}/preview", dependencies=[Depends(authorize)])
+    def dataset_preview(dataset: str, row: int = Query(0, ge=0), index: str | None = None):
+        from evaluation_kit.dataset.parsec import public_preview
+
+        from evaluation_kit.dataset.parsec import benchmark
+
+        try:
+            benchmark(dataset)
+            loaded = benchmark_index.dataset(dataset)
+            return public_preview(loaded, dataset, row, index)
+        except (OSError, TypeError, KeyError, ValueError, AssertionError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/benchmarks", dependencies=[Depends(authorize)])
+    def benchmarks():
+        """Catalog grouped by tier/domain with label-free suite progress (no downloads)."""
+        return benchmark_index.benchmarks()
+
+    @app.get("/api/benchmarks/{dataset}/examples", dependencies=[Depends(authorize)])
+    def benchmark_examples(dataset: str):
+        from evaluation_kit.dataset.parsec import benchmark
+
+        try:
+            benchmark(dataset)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return benchmark_index.examples(dataset)
+
+    def _strip_evaluations(value, evaluator: bool):
+        """Evaluation outcomes reveal references; only evaluator sessions receive them."""
+        if evaluator:
+            return value
+        if isinstance(value, dict):
+            return {k: _strip_evaluations(v, evaluator) for k, v in value.items() if k not in ("evaluation", "correct")}
+        if isinstance(value, list):
+            return [_strip_evaluations(item, evaluator) for item in value]
+        return value
+
+    @app.get("/api/demos", dependencies=[Depends(authorize)])
+    def demos(
+        request: Request,
+        x_studio_evaluator_token: Annotated[str | None, Header()] = None,
+    ):
+        manifest = demo_index.manifest()
+        if manifest is None:
+            return {"available": False}
+        return {"available": True, "manifest": _strip_evaluations(manifest, is_evaluator(x_studio_evaluator_token, request))}
+
+    @app.get("/api/demos/sessions", dependencies=[Depends(authorize)])
+    def demo_sessions(
+        request: Request,
+        x_studio_evaluator_token: Annotated[str | None, Header()] = None,
+    ):
+        return {"sessions": _strip_evaluations(demo_index.sessions(), is_evaluator(x_studio_evaluator_token, request))}
+
+    @app.get("/api/demos/timelines", dependencies=[Depends(authorize)])
+    def demo_timelines(
+        request: Request,
+        runs: str = Query(..., max_length=2000),
+        x_studio_evaluator_token: Annotated[str | None, Header()] = None,
+    ):
+        evaluator = is_evaluator(x_studio_evaluator_token, request)
+        ids = [r for r in runs.split(",") if r][:6]
+        result = []
+        for run_id in ids:
+            try:
+                timeline = demo_index.timeline(run_id)
+            except (KeyError, ValueError, OSError) as exc:
+                raise HTTPException(status_code=404, detail="Unknown run") from exc
+            if evaluator:
+                status = references.status(root, run_id, evaluator=True)
+                timeline = {**timeline, "evaluation": {key: status.get(key) for key in (
+                    "state", "value", "evaluation", "official_evaluation") if status.get(key) is not None}}
+            result.append(timeline)
+        return {"timelines": result, "evaluator": evaluator}
+
+    @app.get("/api/coverage", dependencies=[Depends(authorize)])
+    def coverage():
+        return benchmark_index.coverage()
 
     @app.get("/api/runs", dependencies=[Depends(authorize)])
     async def runs():
@@ -275,6 +402,7 @@ def create_app(
     async def reference(
         run_id: str,
         x_studio_evaluator_token: Annotated[str | None, Header()] = None,
+        request: Request = None,
     ):
         """Ground-truth status; the value is released only post-run to evaluators."""
         try:
@@ -282,7 +410,7 @@ def create_app(
                 references.status,
                 root,
                 run_id,
-                evaluator=is_evaluator(x_studio_evaluator_token),
+                evaluator=is_evaluator(x_studio_evaluator_token, request),
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Run not found") from exc
@@ -290,8 +418,9 @@ def create_app(
     @app.get("/api/evaluator/check", dependencies=[Depends(authorize)])
     async def evaluator_check(
         x_studio_evaluator_token: Annotated[str | None, Header()] = None,
+        request: Request = None,
     ):
-        if not is_evaluator(x_studio_evaluator_token):
+        if not is_evaluator(x_studio_evaluator_token, request):
             raise HTTPException(status_code=403, detail="Evaluator token not accepted")
         return {"evaluator": True}
 
@@ -362,6 +491,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Evaluator-only reference artifacts (default: <runs-dir>/.references).",
     )
     parser.add_argument(
+        "--experiments-dir",
+        default=os.getenv("STUDIO_EXPERIMENTS_DIR"),
+        help="Recorded PARSEC-VL benchmark results for the comparison view (default: outputs/parsec_vl).",
+    )
+    parser.add_argument(
         "--multi-agent-config",
         default=os.getenv("STUDIO_MULTI_AGENT_CONFIG", "configs/multi_agent.yaml"),
         help="Configuration drawn as the configured architecture when no run is selected.",
@@ -429,6 +563,7 @@ def main(argv: list[str] | None = None) -> int:
         instance_id=instance,
         evaluator_token=evaluator,
         reference_dir=args.reference_dir,
+        experiments_dir=args.experiments_dir,
     )
     server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="warning"))
     session = lifecycle.Session(
@@ -460,10 +595,8 @@ def main(argv: list[str] | None = None) -> int:
                     f"Studio ready: {session.base_url}  (pid {os.getpid()}, {lifecycle.API_VERSION})",
                     flush=True,
                 )
-                print(
-                    f"Open (single-use link, valid {ttl // 60} min): {link}", flush=True
-                )
-                print("New link later: python scripts/studio_ctl.py url", flush=True)
+                label = f"Open (single-use link, valid {ttl // 60} min)" if ttl else "Open visualization"
+                print(f"{label}: {link}", flush=True)
                 if args.print_token:
                     print(f"Viewer token: {token}", flush=True)
                 return
