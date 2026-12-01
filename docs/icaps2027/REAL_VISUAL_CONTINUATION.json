@@ -1,0 +1,903 @@
+{
+  "plans": [
+    {
+      "actions": [
+        {
+          "actor": "left_actor",
+          "args": {
+            "image_id": "input_image_1"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.065,
+          "expect": "text",
+          "guards": {},
+          "id": "early",
+          "probe": true,
+          "speculate": false,
+          "tool": "OCR_Tool"
+        },
+        {
+          "actor": "right_actor",
+          "args": {
+            "image_id": "input_image_1",
+            "query": "sign"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.21,
+          "expect": "detections",
+          "guards": {},
+          "id": "late",
+          "probe": true,
+          "speculate": false,
+          "tool": "Visual_Grounding_Tool"
+        },
+        {
+          "actor": "left_actor",
+          "args": {
+            "coords": [
+              62,
+              100,
+              320,
+              278
+            ],
+            "image_id": "input_image_2"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.125,
+          "expect": "image",
+          "guards": {
+            "early": "ok",
+            "late": "ok"
+          },
+          "id": "left",
+          "probe": false,
+          "speculate": true,
+          "tool": "Zoom_In_Tool"
+        },
+        {
+          "actor": "right_actor",
+          "args": {
+            "coords": [
+              62,
+              100,
+              320,
+              278
+            ],
+            "image_id": "input_image_2"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.125,
+          "expect": "image",
+          "guards": {
+            "early": "failed",
+            "late": "ok"
+          },
+          "id": "right",
+          "probe": false,
+          "speculate": true,
+          "tool": "Zoom_In_Tool"
+        }
+      ],
+      "actor_budgets": {
+        "left_actor": 3,
+        "right_actor": 3
+      },
+      "budget": 4,
+      "call_penalty_seconds": 0.015,
+      "capacities": {
+        "crop": 1,
+        "detect": 1,
+        "ocr": 1
+      },
+      "images": {
+        "left_actor": [
+          "v2-fixture-matched-0/0-lookahead/early.png",
+          "v2-fixture-matched-0/0-lookahead/crop-source.png"
+        ],
+        "right_actor": [
+          "v2-fixture-matched-0/0-lookahead/late.png",
+          "v2-fixture-matched-0/0-lookahead/crop-source.png"
+        ]
+      },
+      "name": "v2-real-matched-0",
+      "pools": {
+        "OCR_Tool": "ocr",
+        "Visual_Grounding_Tool": "detect",
+        "Zoom_In_Tool": "crop"
+      },
+      "workers": 3,
+      "worlds": [
+        {
+          "outcomes": {
+            "early": "ok",
+            "late": "ok"
+          },
+          "weight": 4
+        },
+        {
+          "outcomes": {
+            "early": "ok",
+            "late": "failed"
+          },
+          "weight": 1
+        },
+        {
+          "outcomes": {
+            "early": "failed",
+            "late": "ok"
+          },
+          "weight": 4
+        },
+        {
+          "outcomes": {
+            "early": "failed",
+            "late": "failed"
+          },
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "actions": [
+        {
+          "actor": "left_actor",
+          "args": {
+            "image_id": "input_image_1"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.065,
+          "expect": "text",
+          "guards": {},
+          "id": "early",
+          "probe": true,
+          "speculate": false,
+          "tool": "OCR_Tool"
+        },
+        {
+          "actor": "right_actor",
+          "args": {
+            "image_id": "input_image_1",
+            "query": "sign"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.21,
+          "expect": "detections",
+          "guards": {},
+          "id": "late",
+          "probe": true,
+          "speculate": false,
+          "tool": "Visual_Grounding_Tool"
+        },
+        {
+          "actor": "left_actor",
+          "args": {
+            "coords": [
+              62,
+              100,
+              320,
+              278
+            ],
+            "image_id": "input_image_2"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.125,
+          "expect": "image",
+          "guards": {
+            "early": "ok",
+            "late": "ok"
+          },
+          "id": "left",
+          "probe": false,
+          "speculate": true,
+          "tool": "Zoom_In_Tool"
+        },
+        {
+          "actor": "right_actor",
+          "args": {
+            "coords": [
+              62,
+              100,
+              320,
+              278
+            ],
+            "image_id": "input_image_2"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.125,
+          "expect": "image",
+          "guards": {
+            "early": "failed",
+            "late": "ok"
+          },
+          "id": "right",
+          "probe": false,
+          "speculate": true,
+          "tool": "Zoom_In_Tool"
+        }
+      ],
+      "actor_budgets": {
+        "left_actor": 3,
+        "right_actor": 3
+      },
+      "budget": 4,
+      "call_penalty_seconds": 0.015,
+      "capacities": {
+        "crop": 1,
+        "detect": 1,
+        "ocr": 1
+      },
+      "images": {
+        "left_actor": [
+          "v2-fixture-matched-3/0-lookahead/early.png",
+          "v2-fixture-matched-3/0-lookahead/crop-source.png"
+        ],
+        "right_actor": [
+          "v2-fixture-matched-3/0-lookahead/late.png",
+          "v2-fixture-matched-3/0-lookahead/crop-source.png"
+        ]
+      },
+      "name": "v2-real-matched-3",
+      "pools": {
+        "OCR_Tool": "ocr",
+        "Visual_Grounding_Tool": "detect",
+        "Zoom_In_Tool": "crop"
+      },
+      "workers": 3,
+      "worlds": [
+        {
+          "outcomes": {
+            "early": "ok",
+            "late": "ok"
+          },
+          "weight": 4
+        },
+        {
+          "outcomes": {
+            "early": "ok",
+            "late": "failed"
+          },
+          "weight": 1
+        },
+        {
+          "outcomes": {
+            "early": "failed",
+            "late": "ok"
+          },
+          "weight": 4
+        },
+        {
+          "outcomes": {
+            "early": "failed",
+            "late": "failed"
+          },
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "actions": [
+        {
+          "actor": "left_actor",
+          "args": {
+            "image_id": "input_image_1"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.065,
+          "expect": "text",
+          "guards": {},
+          "id": "early",
+          "probe": true,
+          "speculate": false,
+          "tool": "OCR_Tool"
+        },
+        {
+          "actor": "right_actor",
+          "args": {
+            "image_id": "input_image_1",
+            "query": "sign"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.21,
+          "expect": "detections",
+          "guards": {},
+          "id": "late",
+          "probe": true,
+          "speculate": false,
+          "tool": "Visual_Grounding_Tool"
+        },
+        {
+          "actor": "left_actor",
+          "args": {
+            "coords": [
+              62,
+              100,
+              320,
+              278
+            ],
+            "image_id": "input_image_2"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.125,
+          "expect": "image",
+          "guards": {
+            "early": "ok",
+            "late": "ok"
+          },
+          "id": "left",
+          "probe": false,
+          "speculate": true,
+          "tool": "Zoom_In_Tool"
+        },
+        {
+          "actor": "right_actor",
+          "args": {
+            "coords": [
+              62,
+              100,
+              320,
+              278
+            ],
+            "image_id": "input_image_2"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.125,
+          "expect": "image",
+          "guards": {
+            "early": "failed",
+            "late": "ok"
+          },
+          "id": "right",
+          "probe": false,
+          "speculate": true,
+          "tool": "Zoom_In_Tool"
+        }
+      ],
+      "actor_budgets": {
+        "left_actor": 2,
+        "right_actor": 2
+      },
+      "budget": 3,
+      "call_penalty_seconds": 0.015,
+      "capacities": {
+        "crop": 1,
+        "detect": 1,
+        "ocr": 1
+      },
+      "images": {
+        "left_actor": [
+          "v2-fixture-tight-2/0-lookahead/early.png",
+          "v2-fixture-tight-2/0-lookahead/crop-source.png"
+        ],
+        "right_actor": [
+          "v2-fixture-tight-2/0-lookahead/late.png",
+          "v2-fixture-tight-2/0-lookahead/crop-source.png"
+        ]
+      },
+      "name": "v2-real-tight-2",
+      "pools": {
+        "OCR_Tool": "ocr",
+        "Visual_Grounding_Tool": "detect",
+        "Zoom_In_Tool": "crop"
+      },
+      "workers": 3,
+      "worlds": [
+        {
+          "outcomes": {
+            "early": "ok",
+            "late": "ok"
+          },
+          "weight": 4
+        },
+        {
+          "outcomes": {
+            "early": "ok",
+            "late": "failed"
+          },
+          "weight": 1
+        },
+        {
+          "outcomes": {
+            "early": "failed",
+            "late": "ok"
+          },
+          "weight": 4
+        },
+        {
+          "outcomes": {
+            "early": "failed",
+            "late": "failed"
+          },
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "actions": [
+        {
+          "actor": "left_actor",
+          "args": {
+            "image_id": "input_image_1"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.065,
+          "expect": "text",
+          "guards": {},
+          "id": "early",
+          "probe": true,
+          "speculate": false,
+          "tool": "OCR_Tool"
+        },
+        {
+          "actor": "right_actor",
+          "args": {
+            "image_id": "input_image_1",
+            "query": "sign"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.21,
+          "expect": "detections",
+          "guards": {},
+          "id": "late",
+          "probe": true,
+          "speculate": false,
+          "tool": "Visual_Grounding_Tool"
+        },
+        {
+          "actor": "left_actor",
+          "args": {
+            "coords": [
+              62,
+              100,
+              320,
+              278
+            ],
+            "image_id": "input_image_2"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.125,
+          "expect": "image",
+          "guards": {
+            "early": "ok",
+            "late": "ok"
+          },
+          "id": "left",
+          "probe": false,
+          "speculate": true,
+          "tool": "Zoom_In_Tool"
+        },
+        {
+          "actor": "right_actor",
+          "args": {
+            "coords": [
+              62,
+              100,
+              320,
+              278
+            ],
+            "image_id": "input_image_2"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.125,
+          "expect": "image",
+          "guards": {
+            "early": "failed",
+            "late": "ok"
+          },
+          "id": "right",
+          "probe": false,
+          "speculate": true,
+          "tool": "Zoom_In_Tool"
+        }
+      ],
+      "actor_budgets": {
+        "left_actor": 2,
+        "right_actor": 2
+      },
+      "budget": 3,
+      "call_penalty_seconds": 0.015,
+      "capacities": {
+        "crop": 1,
+        "detect": 1,
+        "ocr": 1
+      },
+      "images": {
+        "left_actor": [
+          "v2-fixture-tight-3/0-lookahead/early.png",
+          "v2-fixture-tight-3/0-lookahead/crop-source.png"
+        ],
+        "right_actor": [
+          "v2-fixture-tight-3/0-lookahead/late.png",
+          "v2-fixture-tight-3/0-lookahead/crop-source.png"
+        ]
+      },
+      "name": "v2-real-tight-3",
+      "pools": {
+        "OCR_Tool": "ocr",
+        "Visual_Grounding_Tool": "detect",
+        "Zoom_In_Tool": "crop"
+      },
+      "workers": 3,
+      "worlds": [
+        {
+          "outcomes": {
+            "early": "ok",
+            "late": "ok"
+          },
+          "weight": 4
+        },
+        {
+          "outcomes": {
+            "early": "ok",
+            "late": "failed"
+          },
+          "weight": 1
+        },
+        {
+          "outcomes": {
+            "early": "failed",
+            "late": "ok"
+          },
+          "weight": 4
+        },
+        {
+          "outcomes": {
+            "early": "failed",
+            "late": "failed"
+          },
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "actions": [
+        {
+          "actor": "left_actor",
+          "args": {
+            "image_id": "input_image_1"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.065,
+          "expect": "text",
+          "guards": {},
+          "id": "early",
+          "probe": true,
+          "speculate": false,
+          "tool": "OCR_Tool"
+        },
+        {
+          "actor": "right_actor",
+          "args": {
+            "image_id": "input_image_1",
+            "query": "sign"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.21,
+          "expect": "detections",
+          "guards": {},
+          "id": "late",
+          "probe": true,
+          "speculate": false,
+          "tool": "Visual_Grounding_Tool"
+        },
+        {
+          "actor": "left_actor",
+          "args": {
+            "coords": [
+              62,
+              100,
+              320,
+              278
+            ],
+            "image_id": "input_image_2"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.125,
+          "expect": "image",
+          "guards": {
+            "early": "ok",
+            "late": "ok"
+          },
+          "id": "left",
+          "probe": false,
+          "speculate": true,
+          "tool": "Zoom_In_Tool"
+        },
+        {
+          "actor": "left_actor",
+          "args": {
+            "image_id": "$left.image"
+          },
+          "dependencies": [
+            "left"
+          ],
+          "estimate_seconds": 0.02,
+          "expect": "text",
+          "guards": {
+            "early": "ok",
+            "late": "ok"
+          },
+          "id": "left_read",
+          "probe": false,
+          "speculate": false,
+          "tool": "OCR_Tool"
+        },
+        {
+          "actor": "right_actor",
+          "args": {
+            "coords": [
+              62,
+              100,
+              320,
+              278
+            ],
+            "image_id": "input_image_2"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.125,
+          "expect": "image",
+          "guards": {
+            "early": "failed",
+            "late": "ok"
+          },
+          "id": "right",
+          "probe": false,
+          "speculate": true,
+          "tool": "Zoom_In_Tool"
+        },
+        {
+          "actor": "right_actor",
+          "args": {
+            "image_id": "$right.image"
+          },
+          "dependencies": [
+            "right"
+          ],
+          "estimate_seconds": 0.02,
+          "expect": "text",
+          "guards": {
+            "early": "failed",
+            "late": "ok"
+          },
+          "id": "right_read",
+          "probe": false,
+          "speculate": false,
+          "tool": "OCR_Tool"
+        }
+      ],
+      "actor_budgets": {
+        "left_actor": 4,
+        "right_actor": 4
+      },
+      "budget": 5,
+      "call_penalty_seconds": 0.015,
+      "capacities": {
+        "crop": 1,
+        "detect": 1,
+        "ocr": 1
+      },
+      "images": {
+        "left_actor": [
+          "v2-fixture-artifact-0/0-lookahead/early.png",
+          "v2-fixture-artifact-0/0-lookahead/crop-source.png"
+        ],
+        "right_actor": [
+          "v2-fixture-artifact-0/0-lookahead/late.png",
+          "v2-fixture-artifact-0/0-lookahead/crop-source.png"
+        ]
+      },
+      "name": "v2-real-artifact-0",
+      "pools": {
+        "OCR_Tool": "ocr",
+        "Visual_Grounding_Tool": "detect",
+        "Zoom_In_Tool": "crop"
+      },
+      "workers": 3,
+      "worlds": [
+        {
+          "outcomes": {
+            "early": "ok",
+            "late": "ok"
+          },
+          "weight": 4
+        },
+        {
+          "outcomes": {
+            "early": "ok",
+            "late": "failed"
+          },
+          "weight": 1
+        },
+        {
+          "outcomes": {
+            "early": "failed",
+            "late": "ok"
+          },
+          "weight": 4
+        },
+        {
+          "outcomes": {
+            "early": "failed",
+            "late": "failed"
+          },
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "actions": [
+        {
+          "actor": "left_actor",
+          "args": {
+            "image_id": "input_image_1"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.065,
+          "expect": "text",
+          "guards": {},
+          "id": "early",
+          "probe": true,
+          "speculate": false,
+          "tool": "OCR_Tool"
+        },
+        {
+          "actor": "right_actor",
+          "args": {
+            "image_id": "input_image_1",
+            "query": "sign"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.21,
+          "expect": "detections",
+          "guards": {},
+          "id": "late",
+          "probe": true,
+          "speculate": false,
+          "tool": "Visual_Grounding_Tool"
+        },
+        {
+          "actor": "left_actor",
+          "args": {
+            "coords": [
+              62,
+              100,
+              320,
+              278
+            ],
+            "image_id": "input_image_2"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.125,
+          "expect": "image",
+          "guards": {
+            "early": "ok",
+            "late": "ok"
+          },
+          "id": "left",
+          "probe": false,
+          "speculate": true,
+          "tool": "Zoom_In_Tool"
+        },
+        {
+          "actor": "left_actor",
+          "args": {
+            "image_id": "$left.image"
+          },
+          "dependencies": [
+            "left"
+          ],
+          "estimate_seconds": 0.02,
+          "expect": "text",
+          "guards": {
+            "early": "ok",
+            "late": "ok"
+          },
+          "id": "left_read",
+          "probe": false,
+          "speculate": false,
+          "tool": "OCR_Tool"
+        },
+        {
+          "actor": "right_actor",
+          "args": {
+            "coords": [
+              62,
+              100,
+              320,
+              278
+            ],
+            "image_id": "input_image_2"
+          },
+          "dependencies": [],
+          "estimate_seconds": 0.125,
+          "expect": "image",
+          "guards": {
+            "early": "failed",
+            "late": "ok"
+          },
+          "id": "right",
+          "probe": false,
+          "speculate": true,
+          "tool": "Zoom_In_Tool"
+        },
+        {
+          "actor": "right_actor",
+          "args": {
+            "image_id": "$right.image"
+          },
+          "dependencies": [
+            "right"
+          ],
+          "estimate_seconds": 0.02,
+          "expect": "text",
+          "guards": {
+            "early": "failed",
+            "late": "ok"
+          },
+          "id": "right_read",
+          "probe": false,
+          "speculate": false,
+          "tool": "OCR_Tool"
+        }
+      ],
+      "actor_budgets": {
+        "left_actor": 4,
+        "right_actor": 4
+      },
+      "budget": 5,
+      "call_penalty_seconds": 0.015,
+      "capacities": {
+        "crop": 1,
+        "detect": 1,
+        "ocr": 1
+      },
+      "images": {
+        "left_actor": [
+          "v2-fixture-artifact-2/0-lookahead/early.png",
+          "v2-fixture-artifact-2/0-lookahead/crop-source.png"
+        ],
+        "right_actor": [
+          "v2-fixture-artifact-2/0-lookahead/late.png",
+          "v2-fixture-artifact-2/0-lookahead/crop-source.png"
+        ]
+      },
+      "name": "v2-real-artifact-2",
+      "pools": {
+        "OCR_Tool": "ocr",
+        "Visual_Grounding_Tool": "detect",
+        "Zoom_In_Tool": "crop"
+      },
+      "workers": 3,
+      "worlds": [
+        {
+          "outcomes": {
+            "early": "ok",
+            "late": "ok"
+          },
+          "weight": 4
+        },
+        {
+          "outcomes": {
+            "early": "ok",
+            "late": "failed"
+          },
+          "weight": 1
+        },
+        {
+          "outcomes": {
+            "early": "failed",
+            "late": "ok"
+          },
+          "weight": 4
+        },
+        {
+          "outcomes": {
+            "early": "failed",
+            "late": "failed"
+          },
+          "weight": 1
+        }
+      ]
+    }
+  ],
+  "schema": 1
+}

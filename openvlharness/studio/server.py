@@ -215,6 +215,22 @@ def create_app(
 
         return {"experiments": load_comparisons(experiments_root), "directory": experiments_root.name}
 
+    @app.get("/api/datasets", dependencies=[Depends(authorize)])
+    def datasets():
+        from evaluation_kit.dataset.parsec import catalog
+
+        return {"datasets": catalog()}
+
+    @app.get("/api/datasets/{dataset}/preview", dependencies=[Depends(authorize)])
+    def dataset_preview(dataset: str, row: int = Query(0, ge=0), index: str | None = None):
+        from evaluation_kit.dataset.parsec import load_local_dataset, public_preview
+
+        try:
+            loaded = (dataset_loader or load_local_dataset)(dataset)
+            return public_preview(loaded, dataset, row, index)
+        except (OSError, TypeError, KeyError, ValueError, AssertionError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     @app.get("/api/runs", dependencies=[Depends(authorize)])
     async def runs():
         return {"runs": list_runs(root)}

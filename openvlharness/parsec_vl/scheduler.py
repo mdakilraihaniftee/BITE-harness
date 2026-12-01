@@ -269,17 +269,18 @@ class Scheduler:
         with self._cond:
             if task.status is TaskStatus.CANCELLED:  # cancelled after admission, before start
                 return
-            task.transition(TaskStatus.RUNNING)
-            now = self._now()
-            timeout = task.metadata.get("timeout_seconds", self.task_timeout) if task.metadata else self.task_timeout
-            task.timing.update(start_time=now, start_wall=_wall(self._epoch_wall, now))
-            if timeout is not None:
-                task.timing["deadline"] = now + timeout
-            if self.budget is not None:
-                self.budget.settle(task)
-            self._physical_invocations += 1
-            inputs = {dep: self._tasks[dep].result for dep in task.dependency_ids}
-            self._cond.notify_all()
+            invalidated = self.budget is not None and not self.budget.settle(task)
+            if invalidated:
+                task.failure_reason = "stale_tool_operation"
+                cancelled = self._cancel_one(task)
+                self._cond.notify_all()
+            else:
+                self._start(task)
+                inputs = {dep: self._tasks[dep].result for dep in task.dependency_ids}
+        if invalidated:
+            for item in cancelled:
+                self._emit("SCHEDULER_TASK_FINISHED", item)
+            return
         self._emit("SCHEDULER_TASK_STARTED", task)
         hook = task.metadata.get("on_start") if task.metadata else None
         error: BaseException | None = None
@@ -346,6 +347,16 @@ class Scheduler:
         if "returned_time" in task.timing:
             self._emit("SCHEDULER_TASK_RETURNED", task)
         self._launch(launched)
+
+    def _start(self, task: Task) -> None:
+        task.transition(TaskStatus.RUNNING)
+        now = self._now()
+        timeout = task.metadata.get("timeout_seconds", self.task_timeout) if task.metadata else self.task_timeout
+        task.timing.update(start_time=now, start_wall=_wall(self._epoch_wall, now))
+        if timeout is not None:
+            task.timing["deadline"] = now + timeout
+        self._physical_invocations += 1
+        self._cond.notify_all()
 
     def _release_speculative(self, task: Task) -> None:
         if task.metadata.get("speculative"):
@@ -414,6 +425,12 @@ class Scheduler:
                 if remaining is not None and remaining <= 0:
                     return False
                 self._cond.wait(timeout=remaining)
+
+    def wait_drained(self, task_ids: Iterable[str]) -> None:
+        """Wait for physical returns, including abandoned calls after timeout."""
+        ids = set(task_ids)
+        with self._cond:
+            self._cond.wait_for(lambda: not ids.intersection(self._running))
 
     def shutdown(self, *, cancel_pending: bool = True, wait: bool = True) -> None:
         changed: list[Task] = []

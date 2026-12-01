@@ -8,6 +8,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from .obligations import ToolBudgetView, ToolObligations
+
 
 @dataclass(frozen=True)
 class Reservation:
@@ -41,11 +43,112 @@ class BudgetManager:
         self.released: dict[str, int] = {}
         self._lock = threading.Lock()
         self._event_sink = event_sink
+        self._tool_contract: ToolObligations | None = None
 
-    def reserve(self, agent_id: str, resource: str, amount: int = 1) -> Reservation:
+    def begin_tool_contract(self, token: str, operations: dict[str, tuple[str, int]],
+                            required: dict[int, frozenset[str]], eligible: frozenset[str], *,
+                            protect: bool = True) -> bool:
+        """Register one contract for the shared tool ledger and check initial solvency."""
+        if (not token or not required or not eligible <= operations.keys()
+                or any(not row <= operations.keys() for row in required.values())
+                or any(type(amount) is not int or amount <= 0 for _, amount in operations.values())):
+            raise ValueError("Invalid tool obligations")
+        with self._lock:
+            if self._tool_contract is not None:
+                raise RuntimeError("A tool contract is already active on this ledger")
+            contract = ToolObligations(token, dict(operations), dict(required), eligible, protect)
+            if protect and not self._covers(contract, None, "", 0):
+                return False
+            self._tool_contract = contract
+            return True
+
+    def update_tool_contract(self, token: str, support: frozenset[int],
+                             eligible: frozenset[str]) -> None:
+        """Publish an observation revision before releasing further work."""
+        with self._lock:
+            contract = self._contract(token)
+            if (contract.stopped or not support or not support <= contract.required.keys()
+                    or not eligible <= contract.operations.keys()):
+                raise ValueError("Invalid tool obligation revision")
+            contract.required = {world: contract.required[world] for world in support}
+            contract.eligible = eligible
+            contract.revision += 1
+
+    def tool_budget_view(self, token: str) -> ToolBudgetView:
+        """Copy the planning projection without holding the lock during planning."""
+        with self._lock:
+            contract = self._contract(token)
+            covered = frozenset(contract.pending | contract.paid)
+            resource = "tool_calls"
+            actor_total: dict[str, int] = {}
+            actor_covered: dict[str, int] = {}
+            for operation, (actor, amount) in contract.operations.items():
+                actor_total[actor] = actor_total.get(actor, 0) + amount
+                if operation in covered:
+                    actor_covered[actor] = actor_covered.get(actor, 0) + amount
+            cap = self.global_limits.get(resource)
+            global_capacity = (cap - self.global_used[resource] + sum(actor_covered.values())
+                               if cap is not None else sum(actor_total.values()))
+            actors = []
+            for actor, total in actor_total.items():
+                cap = self.actor_limits.get(actor, {}).get(resource)
+                capacity = (cap - self.actor_used[actor][resource] + actor_covered.get(actor, 0)
+                            if cap is not None else total)
+                actors.append((actor, capacity))
+            return ToolBudgetView(contract.revision, global_capacity, tuple(actors), covered)
+
+    def stop_tool_contract(self, token: str) -> None:
+        with self._lock:
+            self._contract(token).stopped = True
+
+    def end_tool_contract(self, token: str) -> None:
+        with self._lock:
+            if self._contract(token).pending:
+                raise RuntimeError("Tool reservations must drain before closing their contract")
+            self._tool_contract = None
+
+    def _contract(self, token: str) -> ToolObligations:
+        contract = self._tool_contract
+        if contract is None or contract.token != token:
+            raise RuntimeError("Tool contract is no longer active")
+        return contract
+
+    def _covers(self, contract: ToolObligations, operation: str | None, actor: str, amount: int) -> bool:
+        global_need, actor_need = contract.remaining(operation)
+        resource = "tool_calls"
+        global_limit = self.global_limits.get(resource)
+        if global_limit is not None and self.global_used[resource] + amount + global_need > global_limit:
+            return False
+        if amount:
+            actor_need[actor] = actor_need.get(actor, 0) + amount
+        return all(resource not in self.actor_limits.get(owner, {})
+                   or self.actor_used[owner][resource] + need <= self.actor_limits[owner][resource]
+                   for owner, need in actor_need.items())
+
+    def _tool_denial(self, actor: str, amount: int, token: str | None, operation: str | None) -> str | None:
+        contract = self._tool_contract
+        if token is not None:
+            if contract is None or contract.token != token or contract.stopped or operation not in contract.eligible:
+                return "stale_tool_operation"
+            if contract.operations[operation] != (actor, amount):
+                return "invalid_tool_operation"
+            if operation in contract.pending or operation in contract.paid:
+                return "duplicate_tool_operation"
+        if contract is not None and contract.protect and not self._covers(contract, operation, actor, amount):
+            return "contingent_budget"
+        return None
+
+    def reserve(self, agent_id: str, resource: str, amount: int = 1, *,
+                contract_token: str | None = None, operation: str | None = None,
+                snapshot_revision: int | None = None) -> Reservation:
         if type(amount) is not int or amount <= 0:
             raise ValueError("Budget reservation amount must be a positive integer")
+        if (contract_token is None) != (operation is None) or (contract_token and resource != "tool_calls"):
+            raise ValueError("A contract operation must identify a tool charge")
         with self._lock:
+            contract = self._tool_contract
+            stale_snapshot = (snapshot_revision is not None and contract is not None
+                              and snapshot_revision != contract.revision)
             global_limit = self.global_limits.get(resource)
             actor_limit = self.actor_limits.get(agent_id, {}).get(resource)
             if (
@@ -58,6 +161,8 @@ class BudgetManager:
                 and self.actor_used[agent_id].get(resource, 0) + amount > actor_limit
             ):
                 result = Reservation(False, resource, agent_id, amount, "actor_limit")
+            elif resource == "tool_calls" and (reason := self._tool_denial(agent_id, amount, contract_token, operation)):
+                result = Reservation(False, resource, agent_id, amount, reason)
             else:
                 if global_limit is not None:
                     self.global_used[resource] = (
@@ -68,6 +173,10 @@ class BudgetManager:
                         self.actor_used[agent_id].get(resource, 0) + amount
                     )
                 result = Reservation(True, resource, agent_id, amount)
+                if contract_token is not None:
+                    self._contract(contract_token).pending.add(operation)
+                if contract is not None and resource == "tool_calls":
+                    contract.revision += 1
             if not result.granted:
                 self.rejected[resource] = self.rejected.get(resource, 0) + amount
             global_remaining = (
@@ -91,6 +200,9 @@ class BudgetManager:
                     "reason": result.reason,
                     "global_remaining": global_remaining,
                     "actor_remaining": actor_remaining,
+                    **({"contract_token": contract_token, "operation": operation} if contract_token else {}),
+                    **({"snapshot_revision": snapshot_revision, "snapshot_stale": stale_snapshot}
+                       if snapshot_revision is not None else {}),
                 },
                 summary=(
                     f"Reserved {amount} {resource.replace('_', ' ')}."
@@ -101,7 +213,17 @@ class BudgetManager:
             )
         return result
 
-    def release(self, agent_id: str, resource: str, amount: int = 1, *, reason: str = "not_dispatched") -> None:
+    def settle_tool_operation(self, token: str, operation: str) -> bool:
+        with self._lock:
+            contract = self._contract(token)
+            if contract.stopped or operation not in contract.eligible:
+                return False
+            contract.pending.remove(operation)
+            contract.paid.add(operation)
+            return True
+
+    def release(self, agent_id: str, resource: str, amount: int = 1, *, reason: str = "not_dispatched",
+                contract_token: str | None = None, operation: str | None = None) -> None:
         """Return a granted reservation whose work was never dispatched.
 
         Only for work that did not start (e.g. cancelled while queued). Work
@@ -110,7 +232,13 @@ class BudgetManager:
         """
         if type(amount) is not int or amount <= 0:
             raise ValueError("Budget release amount must be a positive integer")
+        if (contract_token is None) != (operation is None):
+            raise ValueError("A contract release must identify a tool charge")
         with self._lock:
+            contract = self._contract(contract_token) if contract_token is not None else None
+            if contract is not None and (resource != "tool_calls" or operation not in contract.pending
+                                         or contract.operations[operation] != (agent_id, amount)):
+                raise RuntimeError("Only pending contract operations can be refunded")
             global_limit = self.global_limits.get(resource)
             actor_limit = self.actor_limits.get(agent_id, {}).get(resource)
             if global_limit is not None:
@@ -125,6 +253,10 @@ class BudgetManager:
                 self.global_used[resource] -= amount
             if actor_limit is not None:
                 self.actor_used[agent_id][resource] -= amount
+            if contract is not None:
+                contract.pending.remove(operation)
+            if self._tool_contract is not None and resource == "tool_calls":
+                self._tool_contract.revision += 1
             self.released[resource] = self.released.get(resource, 0) + amount
             global_remaining = global_limit - self.global_used.get(resource, 0) if global_limit is not None else None
         if self._event_sink:

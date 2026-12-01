@@ -1,0 +1,198 @@
+{
+  "schema": 1,
+  "title": "Track A certified and achievable headroom analysis protocol",
+  "status": "Prospective relative to the new Track A measurements; the archived 240/60/48 populations were previously inspected and are not untouched confirmatory data.",
+  "archive": {
+    "root": "outputs/parsec_vl/icaps2027-publication/final",
+    "preregistration_sha256": "a781ff9e024a113323bb4a797aa251fc28f729f4293ec780e8053d4f685882c8",
+    "results_sha256": {
+      "development": "60c6ca41404f197f0e0f29e6b12a23553283bea957786fd977abdb68ab054702",
+      "heldout": "42a4ed0459ad0fb97f97812f30124c49bfffb8b0be6a83834d2bb9b9e047643d",
+      "larger": "dc497cdf3c9e97555f128210e0afe7ca8ba03374746d829d1c2b6c4fcf80b9d2",
+      "robustness": "37fc42169584b5ccd7ec3c02f4a31530bc344969ffbac76c7c99617e7bc54b45",
+      "production": "3988835d5ad34f1eaa8521c41d6c11b04b7a3c1dda84795d7fe30fa2be0d8304"
+    }
+  },
+  "objective": "J = expected evidence-ready ms + cost_weight * expected global charged units (manifest cost_weight, 250 for the abstract populations). Weighted objective, not physical latency.",
+  "policy_class": "Adopted-dependency, supported-guard, world-invariant event-epoch nonanticipative class (MatchedReference(invariant, supported_guards, adopted)).",
+  "research_questions": {
+    "H-A1": "Inexpensive protected policies have small certified or demonstrated headroom on tractable fixed-obligation problems.",
+    "H-A2": "Meaningful improvement is concentrated in identifiable graph and information structures.",
+    "H-A3": "Larger workloads reveal additional headroom when planning deadlines are relaxed.",
+    "H-A4": "Model-error regret exceeds residual search improvement on matched problems.",
+    "H-A5": "Most deliberation-inclusive losses arise from operational ties rather than large planning expenditure.",
+    "H-A6": "Low comparative timing agreement is partly explained by physical timing variability."
+  },
+  "definitions": {
+    "L": "max over valid lower bounds: analytic, clairvoyant (exact per world else analytic per world), root-shared partial-information relaxation (only when complete), private exact optimum (when solved), adopted exact optimum (when solved).",
+    "U": "min over verified feasible adopted-class nonanticipative policies: archived online arms (base, wait, lookahead, conventional, generic, complete, short, anytime, selected), archived fixed-list reference, generous one-step rollout, two-step rollout, adopted exact optimum when solved.",
+    "H_achievable": "J(pi_c) - U",
+    "H_certified_upper": "J(pi_c) - L",
+    "deliberation_ceiling": "D(pi) + J(pi) - L with D(pi) = J_serial(pi) - J(pi); reported only under the matched abstract model, never for asynchronous runtime.",
+    "numeric_tolerance_ms": 1e-06
+  },
+  "classification": {
+    "order": [
+      "EXACTLY CERTIFIED",
+      "NEAR-OPTIMAL CERTIFICATE",
+      "IMPROVEMENT DEMONSTRATED",
+      "REFERENCE LIMIT REACHED",
+      "REFERENCE TOO LOOSE"
+    ],
+    "EXACTLY CERTIFIED": "J - L <= tolerance",
+    "NEAR-OPTIMAL CERTIFICATE": "J - L <= 2% of J and J - L <= 100 ms-equivalent",
+    "IMPROVEMENT DEMONSTRATED": "J - U > tolerance (also flagged meaningful when J - U >= 2% of J or >= 100 ms-eq on primary, >= 3% or >= 300 ms-eq on larger)",
+    "REFERENCE LIMIT REACHED": "no improvement found and L uses at least one analytic per-world fallback or the adopted exact search hit its limit",
+    "REFERENCE TOO LOOSE": "no improvement found, all relaxations complete, certified gap above the near-optimal threshold",
+    "NO IMPROVEMENT FOUND": "reported as the union of the last two categories, never as optimality"
+  },
+  "limits": {
+    "clairvoyant_world": {
+      "max_states": 3000000,
+      "timeout": 120
+    },
+    "root_shared_world": {
+      "max_states": 400000,
+      "timeout": 20
+    },
+    "root_shared_seconds": 300,
+    "exact_extended": {
+      "max_states": 3000000,
+      "timeout": 180
+    },
+    "exact_extended_max_operations": 10,
+    "offline_heldout": {
+      "two_step": true,
+      "decision_seconds": 30,
+      "evaluation": {
+        "max_states": 200000,
+        "timeout": 900
+      }
+    },
+    "offline_larger": {
+      "two_step": true,
+      "decision_seconds": 10,
+      "evaluation": {
+        "max_states": 200000,
+        "timeout": 1800
+      }
+    },
+    "model_error_seconds": 2.0,
+    "workers": 24,
+    "clairvoyant_world_larger": {
+      "max_states": 400000,
+      "timeout": 20
+    },
+    "root_shared_seconds_larger": 30
+  },
+  "selected_policy": {
+    "anytime": true,
+    "base": "posterior",
+    "bound": "resource_union",
+    "bounds": false,
+    "cache": true,
+    "evaluate": true,
+    "gate": true,
+    "generator": "structured",
+    "mandatory": "critical",
+    "order": "canonical",
+    "post_decision": true,
+    "pruning": "both",
+    "samples": 0,
+    "seconds": 0.045,
+    "seed": 13,
+    "world_order": "declared"
+  },
+  "admission": {
+    "rules": [
+      "hard",
+      "ready",
+      "expected",
+      "risk_0.5",
+      "risk_0.75",
+      "risk_1",
+      "risk_1.5",
+      "risk_2",
+      "risk_3",
+      "summed",
+      "robust"
+    ],
+    "risk_semantics": "INTENT \u00a73.3 / Algorithm 3: admit iff Cost(a_t) <= B_t and gamma * sum of projected remaining calibrated costs <= B_t. Adapted: gamma * [c(A) + sum_w p_w c(M_w minus (P u A))] <= B - c(P) per coordinate, with the hard cap retained. Deterministic success replaces learned calibration.",
+    "ground_truth": "exact scenario-wise fixed-obligation affordability",
+    "states": "observable states reached by the cheap protected base and by the selected anytime rollout, deduplicated",
+    "proposals": "all capacity-legal hard-cap-legal nonempty batches; if more than 256, a seeded uniform sample of 256 from the first 50,000 enumerated (crc32 of instance:state index)",
+    "gamma_selection": "On development only: the smallest gamma with zero unsafe admissions across all development proposals; if none, minimise unsafe admissions then maximise safe admissions. Report the complete frontier on held-out and larger regardless.",
+    "ranking": "trajectory runs hold ranking constant: mandatory ready operations first, then ready speculative operations in index order"
+  },
+  "model_error": {
+    "population": "48 archived robustness instances",
+    "conditions": [
+      "correct",
+      "mild",
+      "moderate",
+      "flat",
+      "reverse",
+      "independent",
+      "half",
+      "double",
+      "short",
+      "long",
+      "joint"
+    ],
+    "policies": {
+      "base": "protected base (selected policy with evaluate=false)",
+      "strong": "complete one-step rollout (selected configuration, anytime and gate disabled, 2 s decision cap)",
+      "lookahead": "historical one-observation lookahead"
+    },
+    "metrics": "G_search = J(base, correct) - J(strong, correct); R_model = J(strong, wrong) - J(strong, correct); frequency R_model > G_search; cheap and strong sensitivity; completion",
+    "support": "probability errors keep the true supported worlds; support omission is analysed separately via the archived production omitted-world control"
+  },
+  "runtime": {
+    "design": "18 production fixture configurations; 5 blocks per configuration; each block runs the three policies selected, protected and lookahead twice in a rotated balanced order (A B C C B A style rotation) so every block yields one same-policy pair per policy and cross-policy pairs.",
+    "tie_tolerance": "Determined from same-policy pairs only, before any cross-policy agreement is computed: global tau = 95th percentile of |same-policy evidence-ready difference| over all pairs; configuration tau_c = 90th percentile of the 15 same-policy differences of that configuration.",
+    "fidelity": "Recompute the archived comparison (selected vs protected/structured/conventional, model replay differences) with the original 2 ms threshold, the global tau and the configuration-aware tau; report resolvable fraction and directional agreement on resolvable pairs.",
+    "execution": "No concurrent Track A compute jobs from this project during timing; record load average."
+  },
+  "statistics": {
+    "unit": "instance for paired comparisons; template (20 structural templates on the 240 primary instances; template = family + 4*((cycle+slack) mod 5)) for clustered sensitivity",
+    "bootstrap": {
+      "draws": 4000,
+      "seed": 11537,
+      "methods": [
+        "instance percentile bootstrap",
+        "template-cluster percentile bootstrap"
+      ]
+    },
+    "report": [
+      "mean",
+      "median",
+      "quantiles 10/25/75/90",
+      "absolute and relative effect",
+      "wins/ties/losses",
+      "coverage",
+      "solver-limit counts"
+    ],
+    "multiple_comparisons": "Primary claims are descriptive interval statements on H-A1, H-A3 and H-A4; Holm adjustment across those three paired comparisons where a test is reported."
+  },
+  "negative_controls": [
+    "single legal action witness (constructed)",
+    "negative stratum: no speculation, ordinary scheduling headroom permitted",
+    "loose budgets: admission rules agree when all proposals fit (slack level 2 and explicit witness)",
+    "single deterministic world: clairvoyant equals exact (unit test)",
+    "identical-policy timing"
+  ],
+  "interpretation": {
+    "A1": "Certified low headroom if base is EXACTLY CERTIFIED or NEAR-OPTIMAL CERTIFICATE on at least 80% of the 240 primary instances and on every operation-count stratum at least 60%.",
+    "A2": "Meaningful headroom at scale if U improves base by a meaningful amount (3% or 300 ms-eq) on at least 25% of the 60 larger instances.",
+    "A3": "Bounds too loose if neither A1 nor A2 holds and more than 20% of instances are REFERENCE TOO LOOSE or REFERENCE LIMIT REACHED.",
+    "A4": "Validity failure if any lower bound exceeds a solved exact optimum or any U policy is infeasible.",
+    "note": "Outcomes can be stratified; mixed outcomes are reported as such."
+  },
+  "exclusions": "None. Failures, limits and fallbacks are preserved and reported.",
+  "pilots": {
+    "development_bounds": "run pilots/pilot_bounds.json: zero violations; coverage by size recorded in DEVELOPMENT_LOG A-1",
+    "development_offline": "pilots/pilot_offline.json: 60/60 evaluated, no deadlines",
+    "fresh_larger": "pilots/pilot_larger.json (seed 424242, 8 cases): two-step tractable <=90 s; every clairvoyant world hit 3M/120 s"
+  },
+  "gpu": "Track A computations are CPU-only. Any GPU use (real-tool study only) is restricted to CUDA_VISIBLE_DEVICES=1,2,3 per user instruction; GPU 0 is reserved for another user."
+}

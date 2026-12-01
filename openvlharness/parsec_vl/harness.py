@@ -483,6 +483,22 @@ class HarnessRuntime:
         return self.model.median(action.tool) if self.model is not None else None
 
 
+def execute_contingent_plan(scheduler, actors, actions, worlds, *, policy="lookahead", call_penalty=0.25,
+                            overrides=None, planning=None, evaluator=None):
+    """Run a host-declared plan using authorized actors and their current memories.
+
+    The caller owns the actor memories throughout execution. Guards may share
+    public probe outcomes; argument bindings and evidence remain actor-local.
+    """
+    from .contingent import ContingentExecutor
+
+    run = scheduler.run_id or "parsec"
+    runtimes = {actor: HarnessRuntime(agent, memory, f"{run}.contingent", overrides)
+                for actor, (agent, memory) in actors.items()}
+    return ContingentExecutor(scheduler, runtimes, policy=policy, call_penalty=call_penalty,
+                              planning=planning, evaluator=evaluator).execute(actions, worlds)
+
+
 class PlanController:
     """Handles ``Execute_Action_Plan`` calls for one agent (decision protocol ``declared_multi_action_plan``)."""
 

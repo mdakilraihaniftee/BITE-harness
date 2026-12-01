@@ -7,7 +7,7 @@ Do not weaken the original task. If tools are advertised, you may choose them; i
 none are advertised, coordinate from public records only.
 
 Always place the requested final response inside <answer> and </answer>. When the
-request asks for JSON, put one valid JSON object inside those tags with no prose in
-the object. When synthesizing, answer the original task and qualify unresolved
+request asks for JSON, put valid JSON in the requested structure inside those tags with
+no surrounding prose. When synthesizing, answer the original task and qualify unresolved
 uncertainty.
 

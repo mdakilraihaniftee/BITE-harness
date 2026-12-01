@@ -1,0 +1,240 @@
+[
+  {
+    "attempt_id": "archived",
+    "baseline": "common protected base and conventional/generic rollout where indicated",
+    "configuration": {
+      "anytime": true,
+      "base": "posterior",
+      "bound": "resource_union",
+      "bounds": false,
+      "cache": true,
+      "evaluate": true,
+      "gate": true,
+      "generator": "structured",
+      "mandatory": "critical",
+      "order": "canonical",
+      "post_decision": true,
+      "pruning": "both",
+      "samples": 0,
+      "seconds": 0.045,
+      "seed": 13,
+      "world_order": "declared"
+    },
+    "decision": "retain the earlier population as historical",
+    "development_data_identity": "19a274f48916f2bd12c6464343bed33baaa0eaf93e9e8ddaccd723e3b5f4f92e",
+    "execution_interval": null,
+    "failure_cases": "bounded-deadline limits and live timing retained in raw results",
+    "hypothesis": "Earlier fixed-list and one-step comparison had an unresolved mandatory-cost contribution.",
+    "limitation": "Earlier fixed-list and one-step comparison had an unresolved mandatory-cost contribution.",
+    "measurements": {
+      "trials": 96
+    },
+    "planning_overhead": "recorded per root and tier",
+    "provenance": "RETROSPECTIVELY RECONSTRUCTED FROM EXISTING EVIDENCE",
+    "refinement": "Historical 96-root reproduction",
+    "source_identity": "c9150e4ef9243f431e0798175e09fadecb78872b6978cbd22da9e626aaa06c5e",
+    "verification": "independent-audit.json and verified per-tier raw checkpoints"
+  },
+  {
+    "attempt_id": "A",
+    "baseline": "common protected base and conventional/generic rollout where indicated",
+    "configuration": {
+      "anytime": true,
+      "base": "posterior",
+      "bound": "resource_union",
+      "bounds": false,
+      "cache": true,
+      "evaluate": true,
+      "gate": true,
+      "generator": "structured",
+      "mandatory": "critical",
+      "order": "canonical",
+      "post_decision": true,
+      "pruning": "both",
+      "samples": 0,
+      "seconds": 0.045,
+      "seed": 13,
+      "world_order": "declared"
+    },
+    "decision": "retain all generic controls",
+    "development_data_identity": "19a274f48916f2bd12c6464343bed33baaa0eaf93e9e8ddaccd723e3b5f4f92e",
+    "execution_interval": [
+      "2026-11-30T17:30:50.863986+00:00",
+      "2026-11-30T17:40:46.029917+00:00"
+    ],
+    "failure_cases": "bounded-deadline limits and live timing retained in raw results",
+    "hypothesis": "Test stronger generic and resource-pruned controls.",
+    "limitation": "Test stronger generic and resource-pruned controls.",
+    "measurements": {
+      "completion_scope": "matched safe batch set",
+      "generator_families": 4
+    },
+    "planning_overhead": "recorded per root and tier",
+    "provenance": "NEW DEVELOPMENT",
+    "refinement": "Generic constraints, future-cost bound and conventional candidate counts",
+    "source_identity": "c9150e4ef9243f431e0798175e09fadecb78872b6978cbd22da9e626aaa06c5e",
+    "verification": "independent-audit.json and verified per-tier raw checkpoints"
+  },
+  {
+    "attempt_id": "B",
+    "baseline": "common protected base and conventional/generic rollout where indicated",
+    "configuration": {
+      "anytime": true,
+      "base": "posterior",
+      "bound": "resource_union",
+      "bounds": false,
+      "cache": true,
+      "evaluate": true,
+      "gate": true,
+      "generator": "structured",
+      "mandatory": "critical",
+      "order": "canonical",
+      "post_decision": true,
+      "pruning": "both",
+      "samples": 0,
+      "seconds": 0.045,
+      "seed": 13,
+      "world_order": "declared"
+    },
+    "decision": "retain union bound and independent equivalent baseline",
+    "development_data_identity": "19a274f48916f2bd12c6464343bed33baaa0eaf93e9e8ddaccd723e3b5f4f92e",
+    "execution_interval": [
+      "2026-11-30T17:30:50.863986+00:00",
+      "2026-11-30T17:40:46.029917+00:00"
+    ],
+    "failure_cases": "bounded-deadline limits and live timing retained in raw results",
+    "hypothesis": "Isolate mandatory charge information from path and partial-world bounds.",
+    "limitation": "Isolate mandatory charge information from path and partial-world bounds.",
+    "measurements": {
+      "development_cases": 60,
+      "root_variants": 19
+    },
+    "planning_overhead": "recorded per root and tier",
+    "provenance": "NEW DEVELOPMENT",
+    "refinement": "Paid-only, union, critical path, renewable floor, post-decision reuse",
+    "source_identity": "c9150e4ef9243f431e0798175e09fadecb78872b6978cbd22da9e626aaa06c5e",
+    "verification": "independent-audit.json and verified per-tier raw checkpoints"
+  },
+  {
+    "attempt_id": "C",
+    "baseline": "common protected base and conventional/generic rollout where indicated",
+    "configuration": {
+      "anytime": true,
+      "base": "posterior",
+      "bound": "resource_union",
+      "bounds": false,
+      "cache": true,
+      "evaluate": true,
+      "gate": true,
+      "generator": "structured",
+      "mandatory": "critical",
+      "order": "canonical",
+      "post_decision": true,
+      "pruning": "both",
+      "samples": 0,
+      "seconds": 0.045,
+      "seed": 13,
+      "world_order": "declared"
+    },
+    "decision": "retain wide profiles as an isolated computational population",
+    "development_data_identity": "19a274f48916f2bd12c6464343bed33baaa0eaf93e9e8ddaccd723e3b5f4f92e",
+    "execution_interval": [
+      "2026-11-30T17:30:50.863986+00:00",
+      "2026-11-30T17:40:46.029917+00:00"
+    ],
+    "failure_cases": "bounded-deadline limits and live timing retained in raw results",
+    "hypothesis": "Check if width and slack leave combinatorial search substantial.",
+    "limitation": "Check if width and slack leave combinatorial search substantial.",
+    "measurements": {
+      "width_profiles": 48
+    },
+    "planning_overhead": "recorded per root and tier",
+    "provenance": "NEW DEVELOPMENT",
+    "refinement": "Incremental resource and obligation coefficients",
+    "source_identity": "c9150e4ef9243f431e0798175e09fadecb78872b6978cbd22da9e626aaa06c5e",
+    "verification": "independent-audit.json and verified per-tier raw checkpoints"
+  },
+  {
+    "attempt_id": "D",
+    "baseline": "common protected base and conventional/generic rollout where indicated",
+    "configuration": {
+      "anytime": true,
+      "base": "posterior",
+      "bound": "resource_union",
+      "bounds": false,
+      "cache": true,
+      "evaluate": true,
+      "gate": true,
+      "generator": "structured",
+      "mandatory": "critical",
+      "order": "canonical",
+      "post_decision": true,
+      "pruning": "both",
+      "samples": 0,
+      "seconds": 0.045,
+      "seed": 13,
+      "world_order": "declared"
+    },
+    "decision": "development selected selected",
+    "development_data_identity": "19a274f48916f2bd12c6464343bed33baaa0eaf93e9e8ddaccd723e3b5f4f92e",
+    "execution_interval": [
+      "2026-11-30T17:30:50.863986+00:00",
+      "2026-11-30T17:40:46.029917+00:00"
+    ],
+    "failure_cases": "bounded-deadline limits and live timing retained in raw results",
+    "hypothesis": "Determine whether anytime or gating is preferable under measured deliberation.",
+    "limitation": "Determine whether anytime or gating is preferable under measured deliberation.",
+    "measurements": {
+      "anytime": 4532.096295378183,
+      "complete": 4532.332916270476,
+      "selected": 4532.022931316718
+    },
+    "planning_overhead": "recorded per root and tier",
+    "provenance": "NEW DEVELOPMENT",
+    "refinement": "Protected fallback, complete and two anytime settings",
+    "source_identity": "c9150e4ef9243f431e0798175e09fadecb78872b6978cbd22da9e626aaa06c5e",
+    "verification": "independent-audit.json and verified per-tier raw checkpoints"
+  },
+  {
+    "attempt_id": "E",
+    "baseline": "common protected base and conventional/generic rollout where indicated",
+    "configuration": {
+      "anytime": true,
+      "base": "posterior",
+      "bound": "resource_union",
+      "bounds": false,
+      "cache": true,
+      "evaluate": true,
+      "gate": true,
+      "generator": "structured",
+      "mandatory": "critical",
+      "order": "canonical",
+      "post_decision": true,
+      "pruning": "both",
+      "samples": 0,
+      "seconds": 0.045,
+      "seed": 13,
+      "world_order": "declared"
+    },
+    "decision": "preserve all deadline and runtime negative results",
+    "development_data_identity": "19a274f48916f2bd12c6464343bed33baaa0eaf93e9e8ddaccd723e3b5f4f92e",
+    "execution_interval": [
+      "2026-11-30T17:30:50.863986+00:00",
+      "2026-11-30T17:40:46.029917+00:00"
+    ],
+    "failure_cases": "bounded-deadline limits and live timing retained in raw results",
+    "hypothesis": "Check planning deadlines and host semantics on larger and physical cohorts.",
+    "limitation": "Check planning deadlines and host semantics on larger and physical cohorts.",
+    "measurements": {
+      "distinct_fixture_graphs_after_supplement": 18,
+      "larger": 60,
+      "mixed": 72,
+      "primary_fixture_configurations": 18
+    },
+    "planning_overhead": "recorded per root and tier",
+    "provenance": "NEW DEVELOPMENT",
+    "refinement": "Adopted runtime, scope controls and distinct-structure audit",
+    "source_identity": "c9150e4ef9243f431e0798175e09fadecb78872b6978cbd22da9e626aaa06c5e",
+    "verification": "independent-audit.json and verified per-tier raw checkpoints"
+  }
+]

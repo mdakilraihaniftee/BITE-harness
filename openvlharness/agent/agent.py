@@ -648,6 +648,10 @@ class MainAgent:
         if result.detection:
             detection = copy.deepcopy(result.detection)
             detection["tool_call_idx"] = len(detections)
+            arguments = call.get("args") or {}
+            if call["name"] == "Visual_Grounding_Tool" and isinstance(arguments.get("image_id"), str):
+                detection["image_ref"] = arguments["image_id"]
+                detection["tool_call_id"] = call["id"]
             detection["boxes_xyxy_pixels"] = [
                 list(map(float, box[:4]))
                 for box in detection["boxes_xyxy_pixels"]

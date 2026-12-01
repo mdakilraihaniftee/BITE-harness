@@ -1576,7 +1576,15 @@ async function renderToolAction(inv, selection) {
     const note = isZoom ? (inv.roi?.verified ? `Crop of input pixels [${inv.roi.cropBox.join(", ")}] (${inv.roi.method === "recorded" ? "recorded by the capability" : "reconstructed with the tool's crop rule"}; verified against the returned ${out.width}×${out.height} crop).`
       : `Crop geometry unverified: ${inv.roi?.reason || "missing transform metadata"}. The crop is shown without alignment.`) : null;
     outputFigure = taFigure(isZoom ? "Actual zoomed image" : "Actual output", out, [], {note});
-  } else outputFigure = taFigure("Actual output", null, [], {placeholder: "This tool returned no image; see the structured result below."});
+  } else {
+    const output = state.eventIndex.get(inv.resultEventId)?.payload?.canonical_result;
+    const transcript = inv.tool === "OCR_Tool" && typeof output?.text === "string";
+    outputFigure = taFigure(
+      transcript ? "Recognized text" : "Actual output", null, [],
+      {placeholder: transcript ? output.text || "No text recognized." : "This tool returned no image."},
+    );
+    if (transcript) outputFigure.classList.add("ta-transcript");
+  }
   grid.append(outputFigure);
   host.append(grid);
 
@@ -1604,6 +1612,31 @@ async function renderToolAction(inv, selection) {
     }
   }
   if (isZoom && inv.roi) row("Crop", inv.roi.verified ? `[${inv.roi.cropBox.join(", ")}] px of ${input?.registryId}, padding ${inv.roi.padding} (0-1000 scale)` : `unverified — ${inv.roi.reason}`);
+  if (inv.status === "completed") {
+    const result = state.eventIndex.get(inv.resultEventId)?.payload?.canonical_result;
+    if (result && inv.tool === "Depth_Estimation_Tool") {
+      if (Array.isArray(result.depth_shape)) row("Depth map", result.depth_shape.join(" × "));
+      row("Depth units", result.units);
+      row("Depth binding", result.binding);
+    }
+    if (result && inv.tool === "Camera_Trajectory_Tool") {
+      row("Camera frame", result.coordinate_system);
+      row("Reference image", result.reference_image_id);
+      if (Array.isArray(result.image_ids)) row("Camera views", result.image_ids.join(", "));
+      row("Trajectory", result.text_summary);
+    }
+    if (result && /Search_Tool|Webpage_Visit_Tool/.test(inv.tool)) {
+      row("Retrieved text", result.text);
+      if (Array.isArray(result.urls)) row("Sources", result.urls.join("\n"));
+      if (Array.isArray(result.matches)) row("Visual matches", result.matches.map((item) => [item.title, item.source_url].filter(Boolean).join(" · ")).join("\n"));
+      if (Array.isArray(result.pages)) row("Inspected pages", result.pages.map((item) => [item.url, item.summary || item.error].filter(Boolean).join(" · ")).join("\n"));
+    }
+    if (result && inv.tool === "Python_Coding_Agent_Tool") {
+      row("Generated code", result.execution_code || result.generated_code);
+      row("Printed output", result.printed_output);
+      row("Execution error", result.execution_error || result.generation_error);
+    }
+  }
   for (const note of inv.notes) row("Note", note);
   row("Agent's interpretation", step ? (step.interpretation?.length ? step.interpretation.map(([k, v]) => `${k}: ${v}`).join("\n") : "No interpretation of this result was recorded.") : null);
   row("Next", step?.next ? `${agentLabel(inv.agent)} ${step.next}.` : null);
@@ -1677,9 +1710,161 @@ async function fetchReference() {
   } finally { state.referenceLoading = false; renderAll(); }
 }
 
+const datasetDomains = {
+  perception: "Grounded perception", search: "Visual search and deep research",
+  vqa: "General VQA and hallucination", spatial: "Spatial reasoning", additional: "Additional benchmarks",
+};
+const datasetTypes = {
+  integer_count: "Counting", boxes: "Bounding-box grounding", masks: "Segmentation",
+  choice: "Multiple choice", yes_no: "Yes or no", text: "Open-ended", mixed: "Mixed spatial reasoning",
+  ocr: "OCR and document reasoning", chart: "Chart reasoning",
+};
+
+function answerText(value) { return value !== null && typeof value === "object" ? JSON.stringify(value) : String(value); }
+
+let datasetCatalog = [];
+const datasetChoice = () => datasetCatalog.find((row) => row.dataset_id === $("#dataset-select").value);
+function describeDataset() {
+  const row = datasetChoice();
+  if (!row) return;
+  $("#dataset-status").textContent = [
+    datasetTypes[row.task_type] || row.task_type, row.split,
+    row.data_status === "TABLE_PRESENT" ? "Local TSV found" : "Local data missing",
+    row.official_metrics, `Judge: ${row.judge_requirement}`,
+    `Services: ${row.service_dependencies.join(", ")}`,
+  ].filter(Boolean).join(" · ");
+  $("#dataset-preview").replaceChildren();
+  $("#dataset-command-label").classList.add("hidden");
+}
+
+async function loadDatasetCatalog() {
+  try {
+    datasetCatalog = (await (await api("/api/datasets")).json()).datasets;
+    const select = $("#dataset-select");
+    select.replaceChildren();
+    for (const [domain, label] of Object.entries(datasetDomains)) {
+      const group = el("optgroup"); group.label = label;
+      for (const row of datasetCatalog.filter((r) => r.research_domain === domain)) {
+        const option = el("option", "", row.display_name); option.value = row.dataset_id;
+        group.append(option);
+      }
+      if (group.children.length) select.append(group);
+    }
+    if (datasetCatalog.some((row) => row.dataset_id === "FSC147_val")) select.value = "FSC147_val";
+    describeDataset();
+  } catch (error) { $("#dataset-status").textContent = error.message; }
+}
+
+let datasetPreviewRequest = 0;
+async function previewDataset(event) {
+  event.preventDefault();
+  const request = ++datasetPreviewRequest;
+  describeDataset();
+  const row = datasetChoice();
+  if (!row) return;
+  const params = new URLSearchParams({row: $("#dataset-row").value});
+  if ($("#dataset-index").value.trim()) params.set("index", $("#dataset-index").value.trim());
+  try {
+    const result = await (await api(`/api/datasets/${encodeURIComponent(row.dataset_id)}/preview?${params}`)).json();
+    if (request !== datasetPreviewRequest || row !== datasetChoice()) return;
+    const host = $("#dataset-preview");
+    let index = 0;
+    for (const part of result.parts) {
+      if (part.type === "text") { host.append(el("p", "", part.value)); continue; }
+      const label = `Image ${++index}`;
+      if (!part.value) { host.append(el("p", "muted", `${label} · remote image`)); continue; }
+      const image = el("img"); image.src = part.value; image.alt = label; host.append(image);
+    }
+    $("#dataset-status").textContent += ` · ${result.rows} rows · Index ${result.task.dataset_index}`;
+    const workers = Number($("#dataset-workers").value);
+    const flags = [`--num-agents ${workers}`, `--tool-scheduler ${$("#dataset-scheduler").value}`];
+    if ($("#dataset-scheduler").value === "e5") flags.push(`--performance-profile ${$("#dataset-profile").value}`);
+    flags.push($("#dataset-memory").checked ? "--worker-memory" : "--no-worker-memory");
+    flags.push($("#dataset-peer").checked ? "--peer-communication" : "--no-peer-communication");
+    $("#dataset-command").value = [result.command, ...flags].join(" ");
+    $("#dataset-command-label").classList.remove("hidden");
+  } catch (error) {
+    if (request === datasetPreviewRequest && row === datasetChoice()) $("#dataset-status").textContent = error.message;
+  }
+}
+
+$("#dataset-browser").addEventListener("toggle", (event) => {
+  if (event.target.open && !datasetCatalog.length) loadDatasetCatalog();
+});
+$("#dataset-select").addEventListener("change", () => { ++datasetPreviewRequest; describeDataset(); });
+$("#dataset-preview-form").addEventListener("submit", previewDataset);
+
+function detectionBoxes(value) {
+  if (typeof value === "string") {
+    try { value = JSON.parse(value.trim().replace(/^```(?:json)?\s*|\s*```$/gi, "")); }
+    catch { return []; }
+  }
+  if (!Array.isArray(value)) return [];
+  const boxes = [];
+  for (const candidate of value) {
+    const box = Array.isArray(candidate) ? candidate : candidate?.bbox_2d;
+    if (!Array.isArray(box) || box.length !== 4 || box.some((v) => typeof v !== "number" || !Number.isFinite(v))) continue;
+    const bounds = window.StudioGeometry.clipBox(box, 1000, 1000);
+    if (bounds) boxes.push({bounds, label: candidate?.label});
+  }
+  return boxes;
+}
+
+function datasetOverlay(stage, boxes, kind) {
+  if (!boxes.length) return;
+  const make = (tag) => document.createElementNS("http://www.w3.org/2000/svg", tag);
+  const svg = make("svg");
+  svg.setAttribute("viewBox", "0 0 1000 1000");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", kind === "reference" ? "Authorized reference boxes" : "Predicted boxes");
+  svg.classList.add("dataset-overlay", kind);
+  for (const {bounds: [x1, y1, x2, y2], label} of boxes) {
+    const rect = make("rect");
+    for (const [key, value] of Object.entries({x: x1, y: y1, width: x2 - x1, height: y2 - y1})) rect.setAttribute(key, value);
+    if (label) { const title = make("title"); title.textContent = label; rect.append(title); }
+    svg.append(rect);
+  }
+  stage.append(svg);
+}
+
+function renderDatasetImages(task, final, reference) {
+  const panel = $("#dataset-evidence");
+  const host = $("#dataset-images");
+  panel.classList.toggle("hidden", !(task?.image_count > 0));
+  const event = visibleEvents().find((item) => item.event_type === "TASK_RECEIVED");
+  const aliases = state.snapshot?.artifact_aliases || {};
+  const available = new Set(event?.artifact_refs || []);
+  const ids = (task?.images || []).map((image) => [image.alias, aliases[image.alias]]);
+  const prediction = task?.task_type === "boxes" && task.image_count === 1 ? detectionBoxes(final?.value) : [];
+  const annotations = reference?.state === "AVAILABLE" && reference.provenance?.coordinate_frame === "normalized_xyxy_1000"
+    ? detectionBoxes(reference.value) : [];
+  const key = JSON.stringify([state.runId, ids, [...available], prediction, annotations, reference?.provenance?.image_ref]);
+  if (host.dataset.key === key) return;
+  host.dataset.key = key;
+  host.replaceChildren();
+  for (const [alias, id] of ids) {
+    if (!available.has(id)) { host.append(el("p", "muted", `${alias} · local artifact unavailable`)); continue; }
+    const stage = el("div", "dataset-image-stage");
+    const frame = el("figure", "dataset-image");
+    const img = el("img"); img.alt = alias;
+    stage.append(img);
+    if (alias === "input_image_1") datasetOverlay(stage, prediction, "prediction");
+    if (alias === reference?.provenance?.image_ref) datasetOverlay(stage, annotations, "reference");
+    const notes = [alias];
+    if (alias === "input_image_1" && prediction.length) notes.push(`${prediction.length} predicted`);
+    if (alias === reference?.provenance?.image_ref && annotations.length) notes.push(`${annotations.length} reference`);
+    frame.append(stage, el("figcaption", "muted", notes.join(" · ")));
+    host.append(frame);
+    artifactUrl(id).then((url) => { if (img.isConnected) img.src = url; }).catch(() => frame.classList.add("hidden"));
+  }
+}
+
 function renderAnswerStrip(answer) {
   const gtCell = $("#gt-cell"); const estCell = $("#est-cell");
   if (!answer) {
+    renderDatasetImages(null, null, null);
+    $("#as-dataset").textContent = "";
     $("#as-task").textContent = state.scope === "configured" ? "No run selected" : "Connect to inspect a run";
     for (const id of ["#gt-value", "#est-value", "#final-value"]) $(id).textContent = "—";
     $("#gt-note").textContent = "No run selected"; $("#est-note").textContent = "No run selected"; $("#final-note").textContent = "Pending";
@@ -1690,15 +1875,31 @@ function renderAnswerStrip(answer) {
   }
   const manifest = state.snapshot?.manifest || {};
   $("#as-task").textContent = manifest.original_task || eventPayload("TASK_RECEIVED", "original_task") || state.runId;
+  const datasetEvent = state.events.find((event) => event.event_type === "TASK_RECEIVED" && event.payload?.dataset_task);
+  const task = datasetEvent && isVisible(datasetEvent.event_id) ? datasetEvent.payload.dataset_task : null;
+  $("#as-dataset").textContent = task ? [
+    task.dataset, datasetTypes[task.task_type] || task.task_type, `Index ${task.dataset_index}`,
+    `${task.image_count} image${task.image_count === 1 ? "" : "s"}`, task.evidence_category === "FIXTURE" ? "Fixture" : "",
+  ].filter(Boolean).join(" · ") : "";
   // Ground truth (released by the backend only post-run to an evaluator).
-  const ref = state.reference || {state: "LOADING"};
+  const recordedTerminal = TERMINAL.has(state.snapshot?.state?.status || "");
+  const released = state.reference || {state: recordedTerminal ? "LOADING" : "SEALED"};
+  const referenceHidden = datasetEvent && !state.live && !TERMINAL.has(answer.runStatus)
+    && (released.state === "AVAILABLE" || released.official_evaluation);
+  const ref = referenceHidden ? {state: "SEALED"} : released;
   gtCell.dataset.state = ref.state;
   const [value, note] = ref.state === "AVAILABLE" ? [ref.value, "Released for evaluation"] : (GT_TEXT[ref.state] || ["—", ref.label || ""]);
-  $("#gt-value").textContent = value;
+  $("#gt-value").textContent = answerText(value);
   $("#gt-note").textContent = ref.state === "AVAILABLE" ? `${ref.provenance?.reference_source || "Authorized reference"}` : note;
   const prov = $("#gt-provenance"); prov.replaceChildren();
   const rows = Object.entries(ref.provenance || {}).filter(([, v]) => v !== null && v !== undefined && v !== "");
   if (ref.error) rows.push(["error", ref.error]);
+  if (ref.official_evaluation) {
+    const result = ref.official_evaluation;
+    const scope = result.scope === "subset" ? `${result.rows} of ${result.split_rows} rows` : "full split";
+    rows.push(["official evaluation", `${result.status} · ${scope}`]);
+    if (result.metrics) rows.push(["metrics", result.metrics]);
+  }
   rows.push(["release policy", "after the run is terminal, evaluator only"]);
   for (const [k, v] of rows) { const row = el("div", "prov-row"); row.append(el("span", "", k.replaceAll("_", " ")), el("span", "", typeof v === "object" ? JSON.stringify(v) : v)); prov.append(row); }
   // Coordinator estimate (recorded answer state at this replay position only).
@@ -1712,7 +1913,8 @@ function renderAnswerStrip(answer) {
     : `${Answer.statusText(e.status)} · revision ${e.revision}${at}`;
   // Final answer (separate field; never shown before it is recorded in the visible prefix).
   const final = answer.final;
-  $("#final-value").textContent = final ? (final.value === null ? "Abstained" : String(final.value)) : "—";
+  renderDatasetImages(task, final, ref);
+  $("#final-value").textContent = final ? (final.value === null ? "Abstained" : answerText(final.value)) : "—";
   $("#final-note").textContent = final ? `Recorded at step #${final.sequence}` : "Not recorded at this position";
   const evalLabel = $("#eval-label");
   const evaluation = ref.state === "AVAILABLE" ? ref.evaluation : null;
@@ -1720,6 +1922,13 @@ function renderAnswerStrip(answer) {
     evalLabel.className = `eval-label ${evaluation.correct ? "correct" : "incorrect"}`;
     evalLabel.textContent = evaluation.correct ? "Evaluation: Correct" : evaluation.parse_failed ? "Evaluation: Incorrect (unparseable)" : `Evaluation: Incorrect (|error| ${evaluation.absolute_error})`;
     evalLabel.title = `Rule: ${evaluation.rule}; parsed prediction ${evaluation.parsed_prediction ?? "none"}; reference ${evaluation.reference}`;
+  } else if (final && ref.official_evaluation) {
+    evalLabel.className = "eval-label";
+    evalLabel.textContent = ref.official_evaluation.status === "EVALUATED" ? "Official evaluation saved" : `Official evaluation ${ref.official_evaluation.status.toLowerCase()}`;
+  } else if (final && ref.evaluation_status === "REQUIRES_OFFICIAL_EVALUATION") {
+    evalLabel.className = "eval-label";
+    evalLabel.textContent = "Official evaluation required";
+    evalLabel.title = ref.provenance?.official_metrics || "Metrics are computed by the dataset evaluator";
   } else evalLabel.className = "eval-label hidden";
   const kind = answer.roundKind ? ` (${answer.roundKind.replaceAll("_", " ")}${answer.roundOpen ? "" : ", finished"})` : "";
   $("#as-round").textContent = answer.round ? `Investigation: Round ${answer.round}${kind}` : "Investigation: not started";

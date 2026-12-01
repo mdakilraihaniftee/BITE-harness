@@ -30,9 +30,29 @@
     <!-- Connection and link problems are shown here, never only inside a collapsed section. -->
     <div id="app-notice" class="graph-notice app-notice hidden" role="status" aria-live="polite"></div>
 
+    <details id="dataset-browser" class="panel dataset-browser">
+      <summary class="panel-heading"><h2>Dataset tasks</h2></summary>
+      <form id="dataset-preview-form" class="dataset-fields">
+        <label>Dataset <select id="dataset-select" required></select></label>
+        <label>Row <input id="dataset-row" type="number" min="0" value="0" required></label>
+        <label>Stable index <input id="dataset-index" type="text" placeholder="Optional"></label>
+        <label>Workers <input id="dataset-workers" type="number" min="1" max="4" value="2" required></label>
+        <label>Scheduler <select id="dataset-scheduler"><option>off</option><option>e0</option><option>e1</option><option>e2</option><option>e3</option><option>e4</option><option selected>e5</option></select></label>
+        <label>Profile <select id="dataset-profile"><option>baseline</option><option>optimized</option><option selected>further</option></select></label>
+        <label class="check"><input id="dataset-memory" type="checkbox" checked> Memory</label>
+        <label class="check"><input id="dataset-peer" type="checkbox" checked> Peer communication</label>
+        <button type="submit">Preview task</button>
+      </form>
+      <p id="dataset-status" class="muted" role="status"></p>
+      <div id="dataset-preview" class="dataset-preview"></div>
+      <label id="dataset-command-label" class="dataset-command hidden">Run in a terminal
+        <input id="dataset-command" readonly>
+      </label>
+    </details>
+
     <!-- Persistent answer status: ground truth, coordinator estimate, and final answer are separate fields. -->
     <section id="answer-strip" class="answer-strip" aria-label="Answer status">
-      <div class="as-task"><span class="as-label">Original task</span><strong id="as-task">—</strong></div>
+      <div class="as-task"><span class="as-label">Original task</span><strong id="as-task">—</strong><span id="as-dataset" class="as-note"></span></div>
       <div class="as-cell as-gt" id="gt-cell" data-state="NOT_AVAILABLE">
         <span class="as-label">Ground truth</span>
         <strong id="gt-value">—</strong>
@@ -59,6 +79,11 @@
       </div>
       <div class="as-meta"><span id="as-round">Investigation: —</span><span id="as-evidence">Evidence received: —</span><span id="as-status">Status: —</span></div>
     </section>
+
+    <details id="dataset-evidence" class="panel dataset-browser hidden" open>
+      <summary class="panel-heading"><h2>Dataset images</h2></summary>
+      <div id="dataset-images" class="dataset-preview"></div>
+    </details>
 
     <!-- Simple view: one picture of who is working, with the tools each agent used. -->
     <section class="panel simple-team-panel" aria-labelledby="simple-team-title">

@@ -106,11 +106,18 @@ class BudgetAdapter:
             return None
         return task.budget_resource
 
+    @staticmethod
+    def _contract(task: Task) -> dict[str, str]:
+        token = task.metadata.get("tool_contract")
+        return {"contract_token": token, "operation": task.metadata["tool_operation"]} if token else {}
+
     def reserve(self, task: Task) -> tuple[bool, str | None]:
         resource = self._key(task)
         if resource is None:
             return True, None
-        result = self.manager.reserve(task.agent_id or self.DEFAULT_AGENT, resource, task.budget_amount)
+        result = self.manager.reserve(task.agent_id or self.DEFAULT_AGENT, resource, task.budget_amount,
+                                      snapshot_revision=task.metadata.get("budget_snapshot_revision"),
+                                      **self._contract(task))
         with self._lock:
             if result.granted:
                 self.pending[resource] = self.pending.get(resource, 0) + task.budget_amount
@@ -118,15 +125,19 @@ class BudgetAdapter:
                 self.denied += 1
         return result.granted, result.reason
 
-    def settle(self, task: Task) -> None:
+    def settle(self, task: Task) -> bool:
         """The task is being dispatched: its reservation becomes a charge."""
         resource = self._key(task)
+        if contract := self._contract(task):
+            if not self.manager.settle_tool_operation(contract["contract_token"], contract["operation"]):
+                return False
         with self._lock:
             self.in_flight += 1
             if resource is not None:
                 self.pending[resource] -= task.budget_amount
                 self.charged[resource] = self.charged.get(resource, 0) + task.budget_amount
                 task.timing["budget_charged"] = task.budget_amount
+        return True
 
     def finish(self, task: Task) -> None:
         with self._lock:
@@ -137,7 +148,8 @@ class BudgetAdapter:
         resource = self._key(task)
         if resource is None:
             return
-        self.manager.release(task.agent_id or self.DEFAULT_AGENT, resource, task.budget_amount, reason="cancelled_before_dispatch")
+        self.manager.release(task.agent_id or self.DEFAULT_AGENT, resource, task.budget_amount,
+                             reason="cancelled_before_dispatch", **self._contract(task))
         with self._lock:
             self.pending[resource] -= task.budget_amount
             self.released += 1

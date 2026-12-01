@@ -24,6 +24,8 @@ import os
 import os.path as osp
 import zipfile
 
+from .local_access import require_download_permission
+
 logger = logging.getLogger(__name__)
 
 HF_REPO_ID = 'uclanlp/OpenVLHarness-Evaluation-Datasets'
@@ -103,6 +105,7 @@ def hf_tsv_url(dataset):
 
 
 def _download_and_unpack(filename, dest_dir):
+    require_download_permission(filename)
     from filelock import FileLock
     from huggingface_hub import hf_hub_download
 

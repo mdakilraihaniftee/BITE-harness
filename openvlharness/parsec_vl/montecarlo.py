@@ -282,6 +282,7 @@ class PlanEvaluator:
         self._lock = threading.Lock()
         self._admission = threading.Lock()
         self._residual: set = set()
+        self._job_residual: set = set()
         self._reaped_residual = {"batches": 0, "completed_batches": 0, "cpu_seconds": 0.0}
         self.startup_seconds = 0.0
         self.starts = 0
@@ -293,7 +294,7 @@ class PlanEvaluator:
 
     @property
     def busy(self) -> bool:
-        return self._admission.locked() or any(not f.done() for f in tuple(self._residual))
+        return self._admission.locked() or any(not f.done() for f in (*tuple(self._residual), *tuple(self._job_residual)))
 
     @classmethod
     def shared(cls, processes: int) -> "PlanEvaluator":
@@ -362,7 +363,8 @@ class PlanEvaluator:
 
     def _drain_locked(self) -> dict[str, float | int]:
         began = time.perf_counter()
-        wait([future for future in self._residual if not future.done()])
+        wait([future for future in (*self._residual, *self._job_residual) if not future.done()])
+        self._job_residual.clear()
         self._reap_completed()
         counts = self._reaped_residual
         self._reaped_residual = {"batches": 0, "completed_batches": 0, "cpu_seconds": 0.0}
@@ -373,6 +375,54 @@ class PlanEvaluator:
 
     def __exit__(self, *exc: Any) -> None:
         self.shutdown()
+
+    def evaluate_jobs(self, worker, jobs, deadline):
+        """Use the same spawn pool for bounded, deterministic continuation jobs."""
+        if self.processes == 0:
+            return [worker(job) for job in jobs]
+        if not self._admission.acquire(blocking=False):
+            return None
+        pending = {}
+        results = {}
+        try:
+            self._job_residual = {future for future in self._job_residual if not future.done()}
+            if self._job_residual or time.perf_counter() >= deadline:
+                return None
+            self.start(warm=False)
+            remaining = enumerate(jobs)
+
+            def submit():
+                entry = next(remaining, None)
+                if entry is not None:
+                    index, job = entry
+                    pending[self._pool.submit(worker, job)] = index
+
+            for _ in range(self.processes):
+                submit()
+            while pending:
+                timeout = max(0, deadline - time.perf_counter())
+                finished, _ = wait(pending, timeout=timeout, return_when=FIRST_COMPLETED)
+                if not finished:
+                    return None
+                for future in finished:
+                    results[pending.pop(future)] = future.result()
+                    if time.perf_counter() < deadline:
+                        submit()
+                if time.perf_counter() >= deadline:
+                    return None
+            return [results[index] for index in range(len(results))]
+        except BrokenProcessPool:
+            with self._lock:
+                pool, self._pool = self._pool, None
+                self.restarts += 1
+            if pool is not None:
+                pool.shutdown(wait=False, cancel_futures=True)
+            return None
+        finally:
+            for future in pending:
+                if not future.cancel() and not future.done():
+                    self._job_residual.add(future)
+            self._admission.release()
 
     def evaluate(self, candidates: list[tuple[dict, tuple[int, ...]]], rollouts: int, seed: int,
                  time_budget: float | None = None, *, bounded: bool = False,

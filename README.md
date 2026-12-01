@@ -219,6 +219,36 @@ expandable planning and speculation decisions to these views. Set
 `STUDIO_EXPERIMENTS_DIR` to a completed performance experiment directory to show
 its comparisons. The timeline highlights tool paths using declared dependencies.
 
+## Downstream benchmarks
+
+PARSEC-VL uses the registered OpenVLHarness loaders for counting, grounding,
+visual search, VQA, and spatial reasoning. Commands below use the repository
+virtual environment with the evaluation dependencies installed.
+
+```bash
+.venv/bin/python scripts/parsec.py datasets list --domain spatial
+.venv/bin/python scripts/parsec.py datasets status --json
+.venv/bin/python scripts/parsec.py datasets prepare --dataset FSC147_val
+.venv/bin/python scripts/parsec.py datasets inspect --dataset FSCD_147_bbox_val --row 0
+bash scripts/run_studio_dataset_task.sh FSC147_val 0 --tool-scheduler e5 --performance-profile further
+.venv/bin/python scripts/parsec.py datasets demo
+```
+
+Preparation uses local data by default. Add `--download` to prepare an
+individual split from its configured source. Review its size and access terms
+first. In Studio, open **Dataset tasks** to preview a row by position or stable
+index and generate a run command. The live wrapper selects the resulting run
+and shows its effective scheduler settings.
+
+After a run completes, use `datasets evaluate --dataset DATASET --run RUN_PATH
+--out PRIVATE_DIRECTORY` to invoke the registered evaluator. Use one
+`--run` per row for a subset or full split, and supply `--judge-config` for
+an authorized judge. Evaluator files can contain labels and belong outside the
+Studio run directory. The Studio reference view requires an evaluator login.
+
+See the [downstream coverage and validation report](docs/DOWNSTREAM_TASKS.md)
+for measured results, available data, browser checks, and source restrictions.
+
 ## Verification and experiments
 
 These verification commands are CPU-only and do not start GPU services or make

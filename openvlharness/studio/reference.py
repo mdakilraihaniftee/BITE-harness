@@ -22,6 +22,10 @@ coordinator outputs, tool results, and filenames are never consulted.
 
 from __future__ import annotations
 
+import ast
+import hashlib
+import json
+import math
 import threading
 from pathlib import Path
 from typing import Any
@@ -111,7 +115,7 @@ class ReferenceResolver:
                         load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
                     except ImportError:
                         pass
-                    from evaluation_kit.dataset import build_dataset as loader
+                    from evaluation_kit.dataset.parsec import load_local_dataset as loader
                 self._datasets[name] = loader(name)
             return self._datasets[name]
 
@@ -136,20 +140,45 @@ class ReferenceResolver:
         row = dataset.data.iloc[position]
         if str(row.get("index", position)) != str(task.get("dataset_index")):
             return {"error": "Dataset row identity does not match the recorded index.", "provenance": provenance}
-        question = task.get("question")
-        if question is not None and str(row.get("question", "")).strip() != str(question).strip():
-            return {"error": "Dataset question does not match the recorded task.", "provenance": provenance}
-        if "answer" not in row or row.get("answer") is None:
-            return {"error": "The dataset row has no answer field.", "provenance": provenance}
-        rule, answer_type = _RULES.get(type(dataset).__name__, (None, "unknown"))
+        if task.get("schema_version") == "studio.dataset-task.v2":
+            from evaluation_kit.dataset.parsec import benchmark, verify_public_task
+
+            try:
+                verify_public_task(dataset, task)
+            except (OSError, ValueError, KeyError, TypeError):
+                return {"error": "Dataset revision, row, or prompt does not match the recorded task.", "provenance": provenance}
+            info = benchmark(name)
+            provenance.update(split=info.split, official_metrics=info.official_metrics)
+            rule = COUNT_RULE if info.answer_type == "integer_count" else None
+            answer_type = info.answer_type
+            if info.paper_membership == "CUSTOM":
+                provenance["official_evaluator"] = False
+        else:
+            question = task.get("question")
+            if question is not None and str(row.get("question", "")).strip() != str(question).strip():
+                return {"error": "Dataset question does not match the recorded task.", "provenance": provenance}
+            rule, answer_type = _RULES.get(type(dataset).__name__, (None, "unknown"))
+        answer = row.get("answer")
+        if answer is None or (isinstance(answer, float) and math.isnan(answer)):
+            return {"unavailable": "No row-level answer is stored in the TSV.", "provenance": provenance}
+        value = str(answer)
+        if answer_type in {"boxes", "masks", "text", "mixed"} and value.startswith(("[", "{")):
+            for parse in (json.loads, ast.literal_eval):
+                try:
+                    decoded = parse(value)
+                    if isinstance(decoded, (list, dict)):
+                        value = decoded
+                    break
+                except (ValueError, SyntaxError):
+                    continue
+        if type(dataset).__name__ in {"FSCD147BBoxDataset", "FSCDLVISBBoxDataset"}:
+            provenance["coordinate_frame"] = "normalized_xyxy_1000"
+            provenance["image_ref"] = "input_image_1"
         provenance.update(
-            {
-                "question_type": answer_type,
-                "normalization_rule": rule,
-                "note": COUNT_NOTE if answer_type == "integer_count" else None,
-            }
+            question_type=answer_type, normalization_rule=rule,
+            note=COUNT_NOTE if answer_type == "integer_count" else None,
         )
-        return {"value": str(row["answer"]), "rule": rule, "provenance": provenance}
+        return {"value": value, "rule": rule, "provenance": provenance}
 
     def _resolve_artifact(self, path: Path, run_id: str) -> dict[str, Any]:
         data = read_json(path, None)
@@ -167,7 +196,12 @@ class ReferenceResolver:
             return {"error": "Evaluation artifact has no reference value.", "provenance": provenance}
         if data.get("answer_type") == "integer_count":
             provenance.setdefault("note", COUNT_NOTE)
-        return {"value": str(data["reference"]), "rule": data.get("normalization_rule"), "provenance": provenance}
+        for field in ("coordinate_frame", "image_ref"):
+            if field in data:
+                provenance[field] = data[field]
+        value = data["reference"]
+        return {"value": value if isinstance(value, (list, dict)) else str(value),
+                "rule": data.get("normalization_rule"), "provenance": provenance}
 
     def status(self, root: Path, run_id: str, *, evaluator: bool) -> dict[str, Any]:
         run = safe_run_dir(root, run_id)
@@ -210,7 +244,9 @@ class ReferenceResolver:
                 else self._resolve_dataset_row(source["task"])
             )
             final = read_json(run / "final_result.json", {}) or {}
-            if "error" in resolved:
+            if "unavailable" in resolved:
+                cached = {"state": "NOT_AVAILABLE", "label": resolved["unavailable"], "provenance": resolved["provenance"]}
+            elif "error" in resolved:
                 cached = {
                     "state": "REFERENCE_ERROR",
                     "label": LABELS["REFERENCE_ERROR"],
@@ -220,15 +256,41 @@ class ReferenceResolver:
             else:
                 cached = {
                     "state": "AVAILABLE",
-                    "label": f"Ground truth: {resolved['value']}",
+                    "label": "Ground truth available",
                     "value": resolved["value"],
                     "provenance": {**resolved["provenance"], "reference_value": resolved["value"]},
                     "run_status": terminal,
+                    "evaluation_status": (
+                        "UNSUPPORTED" if resolved["provenance"].get("official_evaluator") is False
+                        else "ROW_RULE" if resolved.get("rule") else "REQUIRES_OFFICIAL_EVALUATION"
+                    ),
                     "evaluation": evaluate(final.get("final_answer"), resolved["value"], resolved.get("rule"))
                     if terminal == "COMPLETED"
                     else None,
                 }
             with self._lock:
                 self._cache[key] = cached
-        return {**base, **cached}
+        official = None
+        if terminal == "COMPLETED" and source["kind"] == "dataset_row" and cached["state"] != "REFERENCE_ERROR":
+            official = self._official_result(run, source["task"])
+        return {**base, **cached, **({"official_evaluation": official} if official else {})}
+
+    def _official_result(self, run: Path, task: dict) -> dict | None:
+        if self.reference_dir is None:
+            return None
+        path = self.reference_dir / f"{run.name}.evaluation.json"
+        if path.is_symlink():
+            return None
+        record = read_json(path)
+        final = read_json(run / "final_result.json", {}) or {}
+        prediction = final.get("final_answer")
+        if not isinstance(prediction, str):
+            prediction = json.dumps(prediction, ensure_ascii=False)
+        checks = {
+            "run_id": run.name, "dataset": task.get("dataset"), "prompt_sha256": task.get("prompt_sha256"),
+            "prediction_sha256": hashlib.sha256(prediction.encode()).hexdigest(),
+        }
+        if not isinstance(record, dict) or any(record.get(key) != value for key, value in checks.items()):
+            return None
+        return {key: record[key] for key in ("status", "scope", "rows", "split_rows", "metrics") if key in record}
 

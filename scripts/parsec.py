@@ -544,6 +544,39 @@ def cmd_performance(args) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
+    from parsec_datasets import add_commands
+
+    add_commands(sub)
+    command = sys.argv[1:] if argv is None else argv
+    sub.add_parser("research", help="Exact conditional-scheduling references and ICAPS experiments")
+    if command[:2] == ["research", "headroom"]:
+        from openvlharness.parsec_vl.research.headroom_study import main as headroom_main
+
+        return headroom_main(command[2:])
+    if command[:2] == ["research", "recovery"]:
+        from openvlharness.parsec_vl.research.recovery_study import main as recovery_main
+
+        return recovery_main(command[2:])
+    if command[:2] == ["research", "publication"]:
+        from openvlharness.parsec_vl.research.publication_study import main as publication_main
+
+        return publication_main(command[2:])
+    if command[:2] == ["research", "final"]:
+        from openvlharness.parsec_vl.research.final_study import main as final_main
+
+        return final_main(command[2:])
+    if command[:2] == ["research", "continuation"]:
+        from openvlharness.parsec_vl.research.continuation import main as continuation_main
+
+        return continuation_main(command[2:])
+    if command[:1] == ["research"]:
+        from openvlharness.parsec_vl.research.experiments import main as research_main
+
+        return research_main(command[1:])
+    if command[:2] == ["datasets", "run"]:
+        from run_studio_dataset_task import main as run_dataset_task
+
+        return run_dataset_task(command[2:])
     p = sub.add_parser("profile", help="profile recorded runs from their event logs")
     p.add_argument("runs", nargs="*", help="run directories (default: every run in --runs-dir)")
     p.add_argument("--runs-dir", default="outputs/multi_agent")

@@ -942,3 +942,28 @@ marker path { stroke: none; }
   .pv-legend { margin-left: 0; white-space: normal; }
 }
 @media (max-width: 560px) { .parsec-panel { margin: 8px 8px 0; } .pv-bar-row { grid-template-columns: 1fr; } }
+
+/* Dataset preview uses the same panel and theme tokens as recorded runs. */
+.dataset-browser { margin-bottom: 0.85rem; }
+.dataset-browser .panel-heading { cursor: pointer; }
+.dataset-fields { display: flex; flex-wrap: wrap; align-items: end; gap: .7rem; padding: .8rem 1rem 0; }
+.dataset-fields label, .dataset-command { display: grid; gap: .3rem; font-size: .85rem; }
+.dataset-fields .check { display: flex; align-items: center; }
+.dataset-fields input[type=number] { width: 5.5rem; }
+.dataset-fields select { max-width: 17rem; }
+#dataset-status, .dataset-preview, .dataset-command { margin: .65rem 1rem; }
+.dataset-preview { display: flex; flex-wrap: wrap; align-items: center; gap: .8rem; }
+.dataset-preview p { max-width: 72ch; white-space: pre-wrap; }
+.dataset-preview img { max-width: 14rem; max-height: 10rem; border-radius: .4rem; }
+.dataset-command input { width: min(100%, 70rem); }
+#as-dataset { display: block; margin-top: .35rem; }
+#final-value, #gt-value { overflow-wrap: anywhere; }
+
+.dataset-image { margin: 0; }
+.dataset-image-stage { position: relative; width: fit-content; }
+.dataset-image-stage img { display: block; max-width: min(25rem, 80vw); max-height: 18rem; }
+.dataset-image-stage img:not([src]) + .dataset-overlay { display: none; }
+.dataset-overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+.dataset-overlay rect { fill: transparent; stroke: #21dba4; stroke-width: 2px; vector-effect: non-scaling-stroke; }
+.dataset-overlay.reference rect { stroke: #fbd05c; stroke-dasharray: 5 4; }
+.ta-transcript .ta-stage { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
