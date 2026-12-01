@@ -1105,6 +1105,10 @@ body.advisor-mode .replay-bar, body.advisor-mode #replay-bar { display: none !im
 .adv-nav { display: flex; gap: 6px; flex-wrap: wrap; flex: 1 1 auto; }
 .adv-pill { border: 1px solid var(--border-color); background: var(--panel-background); color: var(--text-primary); border-radius: 999px; padding: 5px 12px; font-size: 13.5px; cursor: pointer; }
 .adv-pill.extra { color: var(--text-secondary); font-size: 13px; }
+.adv-pill.live { border-color: #c2410c; color: #c2410c; font-weight: 600; }
+.adv-pill.live[aria-pressed="true"] { background: #c2410c; border-color: #c2410c; color: #fff; }
+#adv-live-compare { margin-top: 6px; font-weight: 650; }
+#adv-session-progress { font-variant-numeric: tabular-nums; }
 .adv-pill[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--text-on-accent); font-weight: 650; }
 .adv-mode button { font-size: 13px; }
 .adv-intro { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 18px; align-items: center; background: var(--panel-background); border: 1px solid var(--border-soft); border-radius: 12px; padding: 8px 14px; }

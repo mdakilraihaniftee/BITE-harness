@@ -31,6 +31,67 @@ The **Advisor View | Technical View** switch at the top right toggles between tw
 
 Both tabs, the evidence and the findings follow one replay clock.
 
+## Live comparison with the original (recommended for showing real execution)
+
+`scripts/demos/live_compare.sh` runs an example **now**. Nothing is pre-recorded. It runs the
+example twice, one run after the other so the two never compete for the GPU:
+
+- once with the methodology you choose;
+- once with the **original runtime** (Raw, OFF: no PARSEC-VL scheduler, one tool call per
+  model turn).
+
+Both runs use the same dataset row, model, tools and number of workers.
+
+```bash
+bash scripts/demos/live_compare.sh --dataset CountQA --example 315 --method e5-further --workers 2
+bash scripts/demos/live_compare.sh --dataset CountQA --sample-id countqa_0211_q2 --method parallel
+bash scripts/demos/live_compare.sh --dataset SparBench_tiny --example 974 --method e5-further --trials 3
+bash scripts/demos/live_compare.sh --dataset RealWorldQA --example 5 --inspect   # show the task; run nothing
+```
+
+| Option | Meaning |
+|---|---|
+| `--dataset NAME` | Any prepared dataset; `--list-datasets` lists them |
+| `--example N` | Zero-based row in the dataset table |
+| `--sample-id ID` | Select the row by its official dataset index instead |
+| `--method M` | `sequential`, `parallel`, `critical-path`, `planning`, `fixed-speculation`, `e5-baseline`, `e5-optimized`, `e5-further` (default); `--list-methods` |
+| `--workers 1–4` | Workers (agents) in **both** runs |
+| `--trials 1–5` | Runs per methodology. The order alternates each trial; results are means |
+| `--original-first` | Start with the original run (default: the chosen method first) |
+| `--image F --question Q` | A custom image instead of a dataset row (not scored) |
+| `--allow-search` | Needed for search datasets (paid Serper, within the 1,500-call cap) |
+| `--inspect` | Print the question and planned runs, then stop |
+| `--sessions` | List earlier sessions |
+
+**What the advisor sees:**
+
+1. The script prints a link that opens **● Live vs original** in the Advisor View. You can
+   also open that page first: a session started in the terminal appears there by itself.
+2. The first run animates as its events arrive: model processing, tool requests, observations
+   and reports. A progress line shows which run is executing and which is waiting its turn.
+3. The view then switches to the second run. For the original, the execution layer reads
+   "scheduling and planning bypassed". The Performance tab already shows the finished run
+   and the running run on one time scale.
+4. When both runs are finished and scored, **Compare with the original →** opens the
+   comparison:
+   - The Performance tab shows both timelines and the measured ratio ("1.4× faster than the
+     original").
+   - Framework replay can replay either run event by event.
+   - Both answers are scored against the sealed reference.
+
+The terminal prints the same comparison table. It is saved in
+`outputs/parsec_vl/demos/live_compare/<session>.json`, with logs in
+`outputs/parsec_vl/demos/logs/`.
+
+**Honest reading.** Natural runs let the model choose its own actions, so two runs can do
+different work. When the tool calls and model turns differ, the page and the terminal say so
+and the ratio is not presented as a pure scheduling effect. One run per methodology is noisy;
+use `--trials 3` for means.
+
+**Order and caching.** The second run of a pair may benefit from the model server's prefix
+cache. By default the chosen method runs first, so any cache advantage goes to the original;
+`--trials` alternates the order.
+
 ## The five demonstrations
 
 Run them in this order:

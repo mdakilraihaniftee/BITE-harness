@@ -234,3 +234,42 @@ def test_launcher_rejects_unrecorded_methodologies():
     result = subprocess.run([sys.executable, "scripts/advisor_demo.py", "--example", "2", "--method", "sequential",
                              "--no-browser"], cwd=ROOT, capture_output=True, text=True, timeout=120)
     assert result.returncode != 0 and "No recording of sequential" in (result.stderr + result.stdout)
+
+
+def test_live_sessions_are_listed_newest_first_and_hide_outcomes_from_viewers(tmp_path):
+    runs = _demo_dir(tmp_path)
+    sessions = runs.parent / "live_sessions"
+    sessions.mkdir()
+    for sid, created in (("c20261201T100000", "2026-12-01T10:00:00+00:00"), ("c20261201T110000", "2026-12-01T11:00:00+00:00")):
+        (sessions / f"{sid}.json").write_text(json.dumps({
+            "schema_version": "parsec.live-session.v1", "id": sid, "created_at": created, "status": "FINISHED",
+            "method": "e5-further", "original": "raw", "runs": [{"run_id": f"live_{sid}_raw_w1_t1", "method": "raw"}],
+            "recorded": {"raw": {"correct": 1, "runs": [{"run_id": f"live_{sid}_raw_w1_t1", "evaluation": {"correct": True}}]}}}))
+    (sessions / "c_wrong_id.json").write_text(json.dumps({"schema_version": "parsec.live-session.v1", "id": "other"}))
+    (sessions / "c_bad_schema.json").write_text(json.dumps({"schema_version": "x", "id": "c_bad_schema"}))
+    client = TestClient(create_app(runs, viewer_token="viewer", evaluator_token="evaluator"))
+    assert client.get("/api/demos/sessions").status_code == 401
+    viewer = client.get("/api/demos/sessions", headers={"x-studio-token": "viewer"}).json()["sessions"]
+    assert [s["id"] for s in viewer] == ["c20261201T110000", "c20261201T100000"]
+    assert '"correct"' not in json.dumps(viewer) and '"evaluation"' not in json.dumps(viewer)
+    evaluator = client.get("/api/demos/sessions", headers={"x-studio-token": "viewer", "x-studio-evaluator-token": "evaluator"}).json()
+    assert '"correct": true' in json.dumps(evaluator)
+
+
+def test_live_compare_always_pairs_the_chosen_method_with_the_original():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import live_compare
+
+    example = {"kind": "dataset", "dataset": "CountQA", "row": 3, "prompt_sha256": "abc"}
+    chosen = live_compare.command_for(example, "e5-further", 2, "live_x_e5-further_w2_t1")
+    original = live_compare.command_for(example, "raw", 2, "live_x_raw_w2_t1")
+    assert chosen[chosen.index("--tool-scheduler") + 1] == "e5" and chosen[chosen.index("--performance-profile") + 1] == "further"
+    assert original[original.index("--tool-scheduler") + 1] == "off" and "--performance-profile" not in original
+    for command in (chosen, original):  # same example, same workers, same tools; only the methodology differs
+        assert command[command.index("--num-agents") + 1] == "2" and "--peer-communication" in command
+        assert command[command.index("--expect-prompt-sha256") + 1] == "abc" and command[command.index("--row") + 1] == "3"
+    same = {"tools_called": ["OCR_Tool"], "model_requests": 2}
+    assert live_compare.comparable([same, dict(same)]) and not live_compare.comparable([same, {**same, "model_requests": 3}])
+    result = subprocess.run([sys.executable, "scripts/live_compare.py", "--dataset", "CountQA", "--method", "raw"],
+                            cwd=ROOT, capture_output=True, text=True, timeout=120, check=False)
+    assert result.returncode != 0 and "original runtime" in result.stderr

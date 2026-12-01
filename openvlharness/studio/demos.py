@@ -18,6 +18,7 @@ from typing import Any
 from .replay import read_json, safe_run_dir
 
 SCHEMA = "parsec.demo-manifest.v1"
+SESSION_SCHEMA = "parsec.live-session.v1"
 PLAN_TOOL = "Execute_Action_Plan"
 
 
@@ -396,6 +397,21 @@ class DemoIndex:
     def manifest(self) -> dict[str, Any] | None:
         data = read_json(self.path, None)
         return data if isinstance(data, dict) and data.get("schema_version") == SCHEMA else None
+
+    def sessions(self, limit: int = 30) -> list[dict[str, Any]]:
+        """Live comparison sessions written by ``scripts/live_compare.py`` (newest first).
+
+        A session pairs runs of one example made now with a chosen methodology and with the
+        original runtime (Raw, OFF). Evaluation outcomes inside are stripped for viewers by the server.
+        """
+        folder = self.root.parent / "live_sessions"
+        found = []
+        for path in folder.glob("*.json") if folder.is_dir() else ():
+            data = read_json(path, None)
+            if isinstance(data, dict) and data.get("schema_version") == SESSION_SCHEMA and data.get("id") == path.stem:
+                found.append(data)
+        found.sort(key=lambda s: str(s.get("created_at") or ""), reverse=True)
+        return found[:limit]
 
     def timeline(self, run_id: str) -> dict[str, Any]:
         run = safe_run_dir(self.root, run_id)

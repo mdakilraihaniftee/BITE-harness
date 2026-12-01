@@ -2246,7 +2246,7 @@ async function bootstrapFragment() {
   state.pendingRun = params.get("run");
   state.pendingEvent = params.get("event");
   // Advisor-demonstration view parameters (no credentials) survive the address-bar cleanup.
-  const demoView = Object.fromEntries(["demo", "kind", "compare", "method", "section", "view", "play", "tab"].filter((k) => params.get(k)).map((k) => [k, params.get(k)]));
+  const demoView = Object.fromEntries(["demo", "kind", "compare", "method", "section", "view", "play", "tab", "session", "mode"].filter((k) => params.get(k)).map((k) => [k, params.get(k)]));
   state.pendingDemo = Object.keys(demoView).length ? demoView : null;
   // Remove credentials from the address bar and history immediately; keep only the run and view.
   const kept = new URLSearchParams({...(state.pendingRun ? {run: state.pendingRun} : {}), ...demoView});

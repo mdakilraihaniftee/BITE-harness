@@ -55,6 +55,9 @@ def main():
     parser.add_argument("--suite", choices=("all", *SUITES), default="all")
     parser.add_argument("--live-fixture", action="store_true", help="Advisor suite: start a paced live FIXTURE run and verify the live view")
     parser.add_argument("--real-live", action="store_true", help="Advisor suite: start one bounded real (Qwen) live run and verify the live view")
+    parser.add_argument("--live-compare", action="store_true",
+                        help="Advisor suite: run scripts/demos/live_compare.sh (chosen method + original, real Qwen) and verify the live comparison")
+    parser.add_argument("--live-compare-only", action="store_true", help="With --live-compare: skip the recorded-replay checks")
     args = parser.parse_args()
     if not (DEMOS / "manifest.json").is_file():
         parser.error("Freeze the demonstration manifest first (scripts/advisor_demo.py --freeze)")
@@ -72,8 +75,10 @@ def main():
                        "--manifest", str(DEMOS / "manifest.json"), "--out", str(out)]
             if name == "advisor":
                 command += (["--live-fixture", "1"] if args.live_fixture else []) + (["--real-live", "1"] if args.real_live else [])
+                command += (["--live-compare", "1"] if args.live_compare or args.live_compare_only else [])
+                command += (["--live-compare-only", "1"] if args.live_compare_only else [])
             codes.append(subprocess.run(command, env=env, timeout=3600, check=False).returncode)
-            if name == "advisor":
+            if name == "advisor" and not args.live_compare_only:  # only the full suite records GIFs
                 _make_gifs(out)
         return max(codes) if codes else 0
     finally:

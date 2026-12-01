@@ -236,6 +236,9 @@ async function verifyAnimation(tag, runId, {multiStep = false, workers = 1, raw 
   return {seen, rec};
 }
 
+// --live-compare-only runs just section G (the recorded-replay suite is skipped).
+const ONLY_LIVE_COMPARE = Boolean(args["live-compare-only"]);
+if (!ONLY_LIVE_COMPARE) {
 // ---- A. default: Advisor View, Execution flow -----------------------------------------------
 await open();
 check("Advisor View is the default presentation mode", await waitFor(`document.body.classList.contains("advisor-mode") && !document.querySelector("#advisor-view").classList.contains("hidden")`));
@@ -493,6 +496,7 @@ await record("sequential-vs-parallel-further-e5", {demo: "1", kind: "fixed"}, `t
 await record("speculation-adoption", {demo: "4", kind: "adopt"}, `true`, 14, 3, "FIXTURE");
 await record("multi-agent", {demo: "5"}, `document.querySelector("#adv-speed").value = "2"; document.querySelector("#adv-speed").dispatchEvent(new Event("change")); true`, 26, 2, "REAL");
 await record("spatial-multi-step", {demo: "3"}, `document.querySelector("#adv-speed").value = "2"; document.querySelector("#adv-speed").dispatchEvent(new Event("change")); true`, 30, 2, "REAL");
+}
 
 // ---- F. live execution (the page is connected before the run starts) -----------------------------
 async function liveTest(tag, demoFragment, command, {timeout = 120000, expect}) {
@@ -530,9 +534,64 @@ if (args["live-fixture"]) live.push({tag: "paced fixture", run: await liveTest("
 if (args["real-live"]) live.push({tag: "real Qwen", run: await liveTest("real Qwen", {demo: "1", kind: "adaptive"},
   ["scripts/demos/01_visual_dependency.sh", "--live", "--method", "e5-further", "--kind", "adaptive", "--no-browser"], {expect: "live_demo1_e5-further_w1_", timeout: 240000})});
 
+// ---- G. live comparison against the original (scripts/demos/live_compare.sh) ------------------------
+// The page opens the "Live vs original" view first; the command is started afterwards and the view must
+// pick the new session up by itself, animate both runs while they execute, then compare them.
+async function liveCompareTest(command, {timeout = 900000} = {}) {
+  const tag = "live vs original";
+  await open({session: "latest"});
+  await waitFor(`window.StudioAdvisor.state.item?.key === "live-compare" && window.StudioAdvisor.state.sessions !== null`, 15000);
+  const before = await evaluate(`window.StudioAdvisor.state.demo?.session?.id || null`);
+  check(`${tag}: the Live vs original view is open before the command starts`, await evaluate(`document.querySelector('[data-item="live-compare"]')?.getAttribute("aria-pressed") === "true"`));
+  const child = spawn("bash", command, {cwd: ROOT, env: process.env, stdio: ["ignore", "pipe", "pipe"]});
+  let output = ""; child.stdout.on("data", (c) => { output += c; }); child.stderr.on("data", (c) => { output += c; });
+  const exited = new Promise((r) => child.on("exit", (code) => r(code)));
+  const S = `window.StudioAdvisor.state`;
+  const isNew = `(${S}.demo?.session && ${S}.demo.session.id !== ${JSON.stringify(before)})`;
+  const nodeText = (sel) => `(document.querySelector('#adv-flow-host [data-node="${sel}"]')?.textContent || "")`;
+  const running = (m) => `(${isNew} && ${S}.mode === "live" && ${S}.live?.method === "${m}" && ${S}.live.timeline?.status !== "COMPLETED")`;
+  check(`${tag}: the new session is picked up automatically and shown live`, await waitFor(`${isNew} && ${S}.mode === "live"`, 120000));
+  const sessionId = await evaluate(`${S}.demo.session.id`);
+  const first = await evaluate(`${S}.demo.session.runs[0].method`); const second = await evaluate(`${S}.demo.session.runs[1].method`);
+  check(`${tag}: one run uses the chosen methodology and one the original (Raw, OFF)`, [first, second].sort().join() === ["e5-further", "raw"].sort().join(), `${first}, ${second}`);
+  check(`${tag}: first run (${first}) shows model processing while it runs`, await waitFor(`${running(first)} && /PROCESSING:/.test(${nodeText("model")})`, 240000));
+  await shot(`live-compare-1-${first}-model-processing`, {dir: "viewports", label: "LIVE"});
+  check(`${tag}: first run shows a request signal or running tool`, await waitFor(`${running(first)} && (document.querySelector("#adv-flow-host .fw-signal.request") || [...document.querySelectorAll("#adv-flow-host .fw-box.tool")].some((g) => g.classList.contains("active")))`, 240000));
+  check(`${tag}: progress line names the waiting second run`, /waiting its turn/.test(await evaluate(`document.querySelector("#adv-session-progress")?.textContent || ""`)));
+  check(`${tag}: the view switches to the second run (${second}) while it runs`, await waitFor(running(second), timeout));
+  check(`${tag}: second run shows model processing`, await waitFor(`${running(second)} && /PROCESSING:/.test(${nodeText("model")})`, 240000));
+  const exec = await evaluate(`[...document.querySelectorAll("#adv-flow-host .fw-box")].filter((g) => /exec|sched|bypass/.test(g.dataset.node || "")).map((g) => g.textContent).join(" | ")`);
+  if (second === "raw") check(`${tag}: the original run shows the scheduler bypassed`, /bypass/i.test(exec), exec);
+  check(`${tag}: performance pane shows the finished run and the running run on one scale`, await waitFor(`${running(second)} && document.querySelectorAll("#adv-timelines .adv-tl").length === 2`, 60000));
+  await shot(`live-compare-2-${second}-running`, {dir: "viewports", label: "LIVE"});
+  const code = await Promise.race([exited, sleep(timeout).then(() => "timeout")]);
+  check(`${tag}: command exited 0`, code === 0, `${code} ${output.slice(-400).replace(/ticket=[^&\s]+/g, "ticket=<redacted>")}`);
+  check(`${tag}: terminal printed the comparison with the original`, /than the original/.test(output), output.slice(-600).replace(/ticket=[^&\s]+/g, "ticket=<redacted>"));
+  check(`${tag}: "Compare with the original" appears when the session finishes`, await waitFor(`${isNew} && !document.querySelector("#adv-live-compare")?.classList.contains("hidden")`, 30000));
+  await evaluate(`document.querySelector("#adv-live-compare").click(); true`);
+  check(`${tag}: comparison opens in the Performance tab with both runs`, await waitFor(`${S}.mode === "replay" && ${S}.tab === "performance" && ${S}.data?.runs.length === 2
+    && document.querySelectorAll("#adv-timelines .adv-tl").length === 2 && ${S}.framework`, 30000));
+  const v = await view();
+  check(`${tag}: the baseline is the original and the comparison is the chosen methodology`, /Original \(Raw · OFF\)/.test(v.headline[0] || "") && /Further/.test(v.headline[1] || ""), v.headline.join(" || "));
+  check(`${tag}: headline states the measured ratio against the original`, /× (faster|slower) than (the original|Original)/.test(v.headline[1] || ""), v.headline[1]);
+  check(`${tag}: both answers are scored after completion`, v.answers.length === 2 && v.answers.every((a) => /Correct|Incorrect/.test(a.eval)), JSON.stringify(v.answers));
+  await scrollTo("#adv-pane-performance"); await shot("12-live-comparison-with-original", {label: "LIVE"});
+  await evaluate(`window.StudioAdvisor.setTab("flow"); window.StudioAdvisor.restart(); true`);
+  check(`${tag}: framework replay switch offers both live runs`, await evaluate(`[...document.querySelectorAll("#adv-driver button")].map((b) => b.textContent).join("|")`).then((t) => /Original/.test(t) && /Further/.test(t)));
+  check(`${tag}: viewer sessions do not receive evaluation outcomes`, await (async () => {
+    await open({session: sessionId}, {evaluator: false});
+    await waitFor(`${S}.data?.runs.length === 2`, 20000);
+    return !/Correct|Incorrect/.test(await evaluate(`document.querySelector("#advisor-view").textContent`));
+  })());
+  check(`${tag}: no console errors`, problems.length === 0, problems.join(" | "));
+  return sessionId;
+}
+if (args["live-compare"]) live.push({tag: "live vs original", run: await liveCompareTest(["scripts/demos/live_compare.sh", "--dataset", "CountQA",
+  "--sample-id", "countqa_0211_q2", "--method", "e5-further", "--workers", "2", "--no-browser"])});
+
 const report = {generated_at: new Date().toISOString(), manifest_frozen_at: manifest.frozen_at, browser_checks: checks.length,
   browser_checks_passed: checks.filter((c) => c.ok).length, failures: checks.filter((c) => !c.ok), screenshots, recordings, live};
-writeFileSync(join(OUT, "browser-advisor-report.json"), JSON.stringify(report, null, 2));
+writeFileSync(join(OUT, ONLY_LIVE_COMPARE ? "browser-live-compare-report.json" : "browser-advisor-report.json"), JSON.stringify(report, null, 2));
 console.log(`Advisor View: ${report.browser_checks_passed}/${report.browser_checks} checks · ${screenshots.length} screenshots · ${recordings.length} recordings · ${live.length} live run(s)`);
 socket.close(); chrome.kill("SIGTERM");
 process.exit(report.failures.length ? 1 : 0);

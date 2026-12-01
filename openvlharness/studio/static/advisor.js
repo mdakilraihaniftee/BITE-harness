@@ -15,7 +15,8 @@
   const SVG = "http://www.w3.org/2000/svg";
   const A = {manifest: null, item: null, kind: null, methods: [], focus: 1, data: null, t: 0, p: 0, playing: false, speed: 1,
     pacing: "presentation", tab: "flow", mode: "replay", view: "advisor", token: 0, selectedTool: null, selectedNode: null,
-    zoom: false, urls: new Map(), live: null, liveTimer: null, clock: null, framework: null, arrivals: new Map()};
+    zoom: false, urls: new Map(), live: null, liveTimer: null, clock: null, framework: null, arrivals: new Map(),
+    sessions: null, liveDone: new Map()};
 
   const ITEMS = [
     {key: "dependency", demo: 1, nav: "1 · Dependency-aware execution", title: "Dependency-aware parallel execution",
@@ -31,6 +32,11 @@
   ];
   const EXTRA = [{key: "search", demo: 2, extra: true, nav: "Visual search", title: "Visual search and research",
     objective: "A visual clue in the image starts a chain of dependent web searches."}];
+  // Live comparison sessions (scripts/demos/live_compare.sh): one example run now with a chosen methodology and
+  // with the original runtime (Raw, OFF). Nothing in a session is pre-recorded.
+  const SESSION_ITEM = {key: "live-compare", session: true, nav: "● Live vs original", title: "Live comparison with the original runtime",
+    objective: "This example runs now, twice: once with the chosen methodology and once with the original runtime (Raw, OFF), on the same inputs, model, tools and number of workers."};
+  const SESSION_COMMAND = "bash scripts/demos/live_compare.sh --dataset CountQA --example 211 --method e5-further --workers 2";
   const KIND_LABELS = {fixed: "Fixed workload", adaptive: "Natural Qwen run",
     adopt: "A · alternative needed", negative: "B · not needed (control)",
     countqa0211: "CountQA · shared SAM3", spar974: "SparBench · 3 views"};
@@ -49,10 +55,10 @@
     planning: "E3 plan dispatch", "fixed-speculation": "E4 fixed speculation", "e5-baseline": "E5 baseline",
     "e5-optimized": "E5 optimized", "e5-further": "E5 further"};
   const EVIDENCE = {"CONTROLLED PLAN + REAL TOOLS": "CONTROLLED PLAN + REAL TOOLS", FIXTURE: "FIXTURE — scripted investigation",
-    REAL: "REAL — natural model investigation", "REAL (explicitly prompted to declare a plan)": "REAL — explicitly prompted model plan"};
+    REAL: "REAL — natural model investigation", LIVE: "LIVE — executed now, not pre-recorded", "REAL (explicitly prompted to declare a plan)": "REAL — explicitly prompted model plan"};
   const COLORS = {model: "var(--adv-model)", tool: "var(--adv-tool)", speculative: "var(--adv-spec)", queue: "var(--adv-queue)", planning: "var(--adv-plan)"};
 
-  const label = (key) => METHOD_LABELS[key] || key;
+  const label = (key) => (A.demo?.session && key === "raw" ? "Original (Raw · OFF)" : METHOD_LABELS[key] || key);
   const base = (key) => key.replace(/-(1w|2w|reused|2w-reused)$/, "").replace(/-2w$/, "");
   const ms = (s) => (typeof s !== "number" || !Number.isFinite(s) ? "—" : s < 1 ? `${Math.round(s * 1000)} ms` : s < 10 ? `${s.toFixed(2)} s` : `${s.toFixed(1)} s`);
   const secs = (s, d = 2) => (typeof s === "number" && Number.isFinite(s) ? `${s.toFixed(d)} s` : "—");
@@ -78,7 +84,8 @@
     if (params.tab === "flow" || params.tab === "performance") A.tab = params.tab;
     if (!A.manifest) return;
     const autoplay = params.play === "1" || params.play === "true";
-    if (params.section === "montecarlo") select("montecarlo");
+    if (params.session) selectSession(params.session, {live: params.mode === "live"});
+    else if (params.section === "montecarlo") select("montecarlo");
     else if (params.section === "summary") { A.view = "technical"; }
     else if (params.demo) {
       const item = [...ITEMS, ...EXTRA].find((i) => i.demo === Number(params.demo));
@@ -101,6 +108,7 @@
 
   // ---- selection -------------------------------------------------------------------------
   function select(key, {kind = null, compare = null, autoplay = false} = {}) {
+    if (key === SESSION_ITEM.key) { selectSession(null); return; }
     const item = [...ITEMS, ...EXTRA].find((i) => i.key === key);
     if (!item || !A.manifest) return;
     stopPlayback(); stopLive();
@@ -127,6 +135,96 @@
     }
     render();
     if (demo) loadTimelines();
+  }
+
+  // ---- live comparison sessions ----------------------------------------------------------
+  async function selectSession(id, {live = false, tab = null, follow = null} = {}) {
+    if (!A.manifest) return;
+    stopPlayback(); stopLive();
+    // Opened without a specific session (the "Live vs original" button): follow the newest session, so a
+    // comparison started in a terminal appears here by itself, before its first model request.
+    if (id === "latest") id = null;
+    A.sessionGen = (A.sessionGen || 0) + 1;
+    A.followNewest = follow ?? !id;
+    A.item = SESSION_ITEM; A.token += 1; const token = A.token;
+    A.data = null; A.demo = null; A.selectedTool = null; A.selectedNode = null; A.clock = null; A.t = 0; A.p = 0; A.mode = "replay";
+    A.liveDone = new Map(); A.liveChoice = null;
+    if (tab) A.tab = tab;
+    render();
+    try {
+      A.sessions = (await (await api("/api/demos/sessions", {evaluator: true})).json()).sessions || [];
+    } catch (error) { A.sessions = []; console.error(error); }
+    if (token !== A.token) return;
+    const session = A.sessions.find((s) => s.id === id) || (id ? null : A.sessions[0]);
+    watchSessions();
+    if (!session) { render(); return; }
+    useSession(session);
+    A.mode = live || session.status !== "FINISHED" || !Object.keys(A.demo.comparisons.live.recorded).length ? "live" : "replay";
+    if (A.mode === "live") startLive(); else { render(); loadTimelines(); }
+  }
+
+  function watchSessions() {
+    clearTimeout(A.sessionWatch);
+    if (!A.followNewest) return;
+    // Its own generation counter: loading a comparison bumps A.token, which must not stop the watch.
+    const gen = A.sessionGen;
+    A.sessionWatch = setTimeout(async () => {
+      if (gen !== A.sessionGen || A.item !== SESSION_ITEM) return;
+      try {
+        const sessions = (await (await api("/api/demos/sessions", {evaluator: true})).json()).sessions || [];
+        if (gen !== A.sessionGen || A.item !== SESSION_ITEM) return;
+        if (sessions[0] && sessions[0].id !== A.demo?.session?.id) { selectSession(sessions[0].id, {follow: true}); return; }
+      } catch (error) { console.error(error); }
+      watchSessions();
+    }, 2000);
+  }
+
+  function sessionDemo(s) {
+    const recorded = {};
+    for (const m of [s.original || "raw", s.method]) {
+      const summary = s.recorded?.[m];
+      const done = s.runs.filter((r) => r.method === m && TERMINAL.includes(r.status) && r.status !== "CANCELLED");
+      if (summary?.runs?.length) recorded[m] = summary;
+      else if (done.length) recorded[m] = {trials: done.length, runs: done.map((r) => ({run_id: r.run_id}))};
+    }
+    const ex = s.example || {};
+    const finished = s.status === "FINISHED";
+    return {id: `session:${s.id}`, session: s, key: "live-compare", title: SESSION_ITEM.title,
+      benchmark: s.example_label, identity: ex.dataset ? {dataset: ex.dataset, dataset_index: ex.dataset_index} : {},
+      livePrefix: `live_${s.id}_`, liveMethods: Object.fromEntries(s.runs.map((r) => [r.run_id, r.method])),
+      services: {live: ["Qwen (8222)", "SAM3 (8086)", "OCR (8085)", "Depth/camera (8087)", "tool router (18103)"]},
+      comparisons: {live: {label: `${s.method_label} vs the original`, evidence: "LIVE",
+        comparison_type: s.same_work ? "fixed_workload" : "adaptive",
+        badge: !finished ? "Running now: the runs execute one after the other"
+          : s.same_work ? "Both runs made the same tool calls and model turns: the difference is execution"
+          : "Natural runs: the model chose its own actions in each run",
+        recorded, default: [s.original || "raw", s.method], primary: s.method,
+        note: `Session ${s.id}, started ${String(s.created_at || "").replace("T", " ").replace(/\+00:00$/, " UTC")} with: ${s.command}. Runs execute one at a time; the order alternates across trials.`}},
+      limitation: "Each methodology ran once per trial on a live system; small differences can be run-to-run noise. Use --trials 3 for means."};
+  }
+
+  function useSession(session) {
+    A.demo = sessionDemo(session); A.kind = "live";
+    A.methods = [session.original || "raw", session.method]; A.focus = 1;
+  }
+
+  function sessionPicker() {
+    const wrap = el("label", "adv-select"); wrap.append(el("span", "", "Session"));
+    const choose = el("select"); choose.id = "adv-session";
+    for (const s of A.sessions || []) choose.append(new Option(`${s.example_label} · ${s.method_label} vs original · ${s.workers}w · ${String(s.created_at || "").slice(5, 16).replace("T", " ")}${s.status === "FINISHED" ? "" : " · running"}`, s.id));
+    choose.value = A.demo?.session?.id || "";
+    choose.onchange = () => selectSession(choose.value);
+    wrap.append(choose); return wrap;
+  }
+
+  function renderSessionEmpty() {
+    const box = el("section", "adv-card adv-live");
+    box.append(el("h3", "adv-h", "No live comparison yet"),
+      el("p", "", "Start one in a terminal. It runs the example now with your methodology and with the original runtime, and appears here automatically:"));
+    const area = el("textarea"); area.readOnly = true; area.rows = 1; area.value = SESSION_COMMAND; area.id = "adv-live-command"; box.append(area);
+    box.append(el("p", "adv-note", "Options: --dataset, --example (row), --method, --workers 1–4, --trials 1–5. List choices with --list-datasets and --list-methods."));
+    box.append(el("p", "adv-note", "Waiting: a session started now appears here automatically."));
+    return box;
   }
 
   function representative(recorded) {
@@ -172,6 +270,7 @@
     host.replaceChildren(renderBar());
     if (!A.item) return;
     if (A.item.section === "montecarlo") { host.append(renderMonteCarlo()); revokeUnused(host); return; }
+    if (A.item.session && !A.demo) { host.append(A.sessions ? renderSessionEmpty() : el("p", "muted", "Loading live sessions…")); return; }
     host.append(renderIntro(), renderControls(), renderTabs(), renderBottom(), renderAllResults());
     revokeUnused(host);
     if (A.mode === "live") { renderLiveBody(); return; }
@@ -185,6 +284,8 @@
       const b = el("button", `adv-pill${item.extra ? " extra" : ""}`, item.nav); b.type = "button"; b.dataset.item = item.key;
       b.setAttribute("aria-pressed", String(A.item?.key === item.key)); b.onclick = () => select(item.key); nav.append(b);
     }
+    const liveb = el("button", "adv-pill live", SESSION_ITEM.nav); liveb.type = "button"; liveb.dataset.item = SESSION_ITEM.key;
+    liveb.setAttribute("aria-pressed", String(A.item?.key === SESSION_ITEM.key)); liveb.onclick = () => selectSession(null); nav.append(liveb);
     const all = el("button", "adv-pill extra", "All results"); all.type = "button";
     all.onclick = () => { setView("technical"); window.StudioDemos?.showSection("summary"); $("#demo-panel")?.scrollIntoView({block: "start"}); };
     nav.append(all);
@@ -194,10 +295,14 @@
 
   function modeToggle() {
     const modes = el("div", "segmented adv-mode"); modes.setAttribute("role", "radiogroup"); modes.setAttribute("aria-label", "Replay or live");
-    for (const [mode, text] of [["replay", "Recorded replay"], ["live", "Live"]]) {
+    for (const [mode, text] of [["replay", A.demo?.session ? "Compare / replay" : "Recorded replay"], ["live", "Live"]]) {
       const b = el("button", "", text); b.type = "button"; b.setAttribute("role", "radio"); b.dataset.mode = mode;
       b.setAttribute("aria-checked", String(A.mode === mode));
-      b.onclick = () => { if (A.mode === mode) return; stopPlayback(); A.mode = mode; if (mode === "live") startLive(); else { stopLive(); A.live = null; render(); } };
+      b.onclick = () => {
+        if (A.mode === mode) return;
+        if (A.demo?.session) { selectSession(A.demo.session.id, {live: mode === "live", follow: A.followNewest}); return; }
+        stopPlayback(); A.mode = mode; if (mode === "live") startLive(); else { stopLive(); A.live = null; render(); }
+      };
       modes.append(b);
     }
     return modes;
@@ -232,7 +337,7 @@
     right.append(el("p", "adv-obj-text", A.item.objective));
     const badges = el("div", "adv-badges");
     badges.append(el("span", "adv-badge evidence", EVIDENCE[comparison.evidence] || comparison.evidence));
-    badges.append(el("span", `adv-badge ${comparison.comparison_type}`, comparison.comparison_type === "fixed_workload"
+    badges.append(el("span", `adv-badge ${comparison.comparison_type}`, comparison.badge ? comparison.badge : comparison.comparison_type === "fixed_workload"
       ? "Fixed workload: identical operations, only execution differs" : "Adaptive: the model may take different paths"));
     right.append(badges);
     intro.append(el("div", "adv-intro-left"), right);
@@ -256,7 +361,8 @@
       }
       wrap.append(tabs); row.append(wrap);
     }
-    const keys = [...new Set([...Object.keys(A.manifest.methods), ...Object.keys(comparison.recorded)])];
+    if (A.demo.session) row.append(sessionPicker());
+    const keys = A.demo.session ? [...A.methods] : [...new Set([...Object.keys(A.manifest.methods), ...Object.keys(comparison.recorded)])];
     const slot = (index, text) => {
       const wrap = el("label", "adv-select"); wrap.append(el("span", "", text));
       const choose = el("select"); choose.dataset.slot = String(index);
@@ -274,8 +380,9 @@
       };
       wrap.append(choose); return wrap;
     };
-    row.append(slot(0, "Baseline"), slot(1, "Comparison"));
-    if (A.methods.length > 2) row.append(slot(2, "Third"));
+    if (!A.demo.session) row.append(slot(0, "Baseline"), slot(1, "Comparison"));
+    if (A.demo.session) { /* a session always compares its methodology with the original */ }
+    else if (A.methods.length > 2) row.append(slot(2, "Third"));
     else {
       const add = el("button", "quiet adv-add", "+ third methodology"); add.type = "button";
       add.onclick = () => {
@@ -385,11 +492,15 @@
       const trials = r.recorded.trials || r.recorded.runs?.length || 1;
       card.append(el("span", "adv-stat-method", label(r.method)));
       card.append(el("strong", "adv-stat-value", ms(r.recorded.answer_ready_mean)));
-      card.append(el("span", "adv-stat-note", trials > 1 ? `mean of ${trials} trials (± ${ms(r.recorded.answer_ready_sd)})` : "single recorded run"));
+      card.append(el("span", "adv-stat-note", trials > 1 ? `mean of ${trials} trials (± ${ms(r.recorded.answer_ready_sd)})` : A.demo.session ? "single live run" : "single recorded run"));
       if (i > 0 && fixed && baseRec.answer_ready_mean && r.recorded.answer_ready_mean) {
         const ratio = baseRec.answer_ready_mean / r.recorded.answer_ready_mean;
         card.append(el("span", `adv-speedup ${ratio >= 1 ? "faster" : "slower"}`, ratio >= 1
           ? `${ratio.toFixed(2)}× faster than ${label(runs[0].method)}` : `${(1 / ratio).toFixed(2)}× slower than ${label(runs[0].method)}`));
+      } else if (i > 0 && !fixed && A.demo.session && baseRec.answer_ready_mean && r.recorded.answer_ready_mean) {
+        const ratio = baseRec.answer_ready_mean / r.recorded.answer_ready_mean;
+        card.append(el("span", `adv-speedup ${ratio >= 1 ? "faster" : "slower"}`, `${ratio >= 1 ? `${ratio.toFixed(2)}× faster` : `${(1 / ratio).toFixed(2)}× slower`} than the original`));
+        card.append(el("span", "adv-stat-note", "the model's actions differed between runs, so part of this is different work"));
       } else if (i > 0 && !fixed) {
         const diff = (r.recorded.answer_ready_mean || 0) - (baseRec.answer_ready_mean || 0);
         card.append(el("span", "adv-speedup neutral", `${diff >= 0 ? "+" : "−"}${ms(Math.abs(diff))} vs ${label(runs[0].method)} · different work, not a scheduler speed-up`));
@@ -641,7 +752,7 @@
     name.onclick = () => setFocus(index);
     const trials = r.recorded.trials || r.recorded.runs?.length || 1;
     const runIndex = (r.recorded.runs || []).findIndex((x) => x.run_id === t.run_id) + 1;
-    const kind = A.mode === "live" ? `live run · ${t.status || "RUNNING"}` : trials > 1 ? `replayed trial ${runIndex} of ${trials} (median)` : "recorded run";
+    const kind = A.mode === "live" ? `live run · ${t.status || "RUNNING"}` : trials > 1 ? `${A.demo?.session ? "live" : "replayed"} trial ${runIndex} of ${trials} (median)` : A.demo?.session ? "live run (this session)" : "recorded run";
     head.append(name, el("span", "adv-tl-meta", `${kind} · ${t.answer_ready_at === null || t.answer_ready_at === undefined ? "no answer yet" : `answer at ${secs(t.answer_ready_at, 3)}`}`
       + ` · ${t.physical_tool_calls} tool call${t.physical_tool_calls === 1 ? "" : "s"}${t.overlapping_tool_pairs ? ` · ${t.overlapping_tool_pairs} overlapping pair${t.overlapping_tool_pairs === 1 ? "" : "s"}` : ""}`
       + `${t.queue_wait_seconds > 0.02 ? ` · ${secs(t.queue_wait_seconds)} queued` : ""}`));
@@ -792,6 +903,11 @@
         if (t.overlapping_tool_pairs > bt.overlapping_tool_pairs) lines.push(`${name} ran ${t.overlapping_tool_pairs} pair${t.overlapping_tool_pairs > 1 ? "s" : ""} of tool operations at the same time (${bname}: ${bt.overlapping_tool_pairs}), so the tool span fell from ${ms(bt.tool_span_seconds)} to ${ms(t.tool_span_seconds)} in the replayed trials.`);
         if (t.dependency_ready > bt.dependency_ready) lines.push(`${name} started ${t.dependency_ready} dependent action${t.dependency_ready > 1 ? "s" : ""} as soon as the required input was ready (▲), instead of waiting for an unrelated observation to be published.`);
         if (base(b.method) === "raw" && bt.model_requests > t.model_requests) lines.push(`Raw bypasses the scheduler and issues one tool call per model turn (${bt.model_requests} model requests vs ${t.model_requests}).`);
+        if (t.queue_wait_seconds > 0.02 && t.queue_wait_seconds > bt.queue_wait_seconds) {
+          const queued = (t.tools || []).filter((x) => x.queue_wait > 0.02); const capacity = (t.capacities || {})[queued[0]?.pool];
+          lines.push(`In ${name}, requests waited ${ms(t.queue_wait_seconds)} in the scheduler queue for a shared service (${queued[0]?.label.split(" · ")[0] || "tool"}${capacity ? `, recorded capacity ${capacity}` : ""}).`
+            + (base(b.method) === "raw" ? ` ${bname} bypasses the scheduler, so its requests went to the service directly${bt.overlapping_tool_pairs ? ` (${bt.overlapping_tool_pairs} overlapping pair${bt.overlapping_tool_pairs > 1 ? "s" : ""})` : ""}.` : ""));
+        }
         if (bt.queue_wait_seconds > 0.02 && bt.queue_wait_seconds > t.queue_wait_seconds) lines.push(`In ${bname}, ready operations waited ${ms(bt.queue_wait_seconds)} for their turn in the scheduler queue.`);
         if (t.speculative?.SPECULATIVE_RESULT_ADOPTED) lines.push(`${name} started the alternative branch before the primary branch finished; when the primary failed, the speculative result was adopted (★) instead of starting the fallback from scratch.`);
         if (t.speculative?.SPECULATIVE_TASK_CANCEL_REQUESTED) {
@@ -857,6 +973,10 @@
       const ratio = runs[0].recorded.answer_ready_mean / runs[1].recorded.answer_ready_mean;
       host.append(el("p", `adv-speedup ${ratio >= 1 ? "faster" : "slower"}`, ratio >= 1 ? `${label(runs[1].method)}: ${ratio.toFixed(2)}× faster than ${label(runs[0].method)}`
         : `${label(runs[1].method)}: ${(1 / ratio).toFixed(2)}× slower than ${label(runs[0].method)}`));
+    } else if (runs.length > 1 && A.demo.session && runs[0].recorded.answer_ready_mean && runs[1].recorded.answer_ready_mean) {
+      const ratio = runs[0].recorded.answer_ready_mean / runs[1].recorded.answer_ready_mean;
+      host.append(el("p", `adv-speedup ${ratio >= 1 ? "faster" : "slower"}`, `${label(runs[1].method)}: ${ratio >= 1 ? `${ratio.toFixed(2)}× faster` : `${(1 / ratio).toFixed(2)}× slower`} than the original`),
+        el("p", "adv-note", "The model chose different actions in these runs; part of the difference is different work."));
     } else if (runs.length > 1) host.append(el("p", "adv-note", "Natural runs did different work: no scheduler speed-up is claimed."));
     if (comparison.fastest_measured) host.append(el("p", "adv-note", `Fastest measured: ${label(comparison.fastest_measured)}. Details in Performance comparison.`));
   }
@@ -1041,12 +1161,12 @@
   function renderAllResults() {
     const comparison = comparisonOf();
     const box = el("details", "adv-allresults");
-    box.append(el("summary", "", "All recorded methodologies for this example"));
+    box.append(el("summary", "", A.demo.session ? "All runs in this live session" : "All recorded methodologies for this example"));
     const table = el("table", "bench-table");
     const head = el("tr"); for (const h of ["Methodology", "Trials", "Mean answer-ready", "Tool calls", "Overlap", "Speculation", "Run IDs"]) head.append(el("th", "", h));
     table.append(el("thead")); table.tHead.append(head);
     const body = el("tbody");
-    for (const key of [...new Set([...Object.keys(A.manifest.methods), ...Object.keys(comparison.recorded)])]) {
+    for (const key of A.demo.session ? A.methods : [...new Set([...Object.keys(A.manifest.methods), ...Object.keys(comparison.recorded)])]) {
       const rec = comparison.recorded[key]; const first = rec?.runs?.[0];
       const tr = el("tr"); if (!rec) tr.classList.add("unrecorded");
       for (const v of [label(key), rec ? rec.trials : "not recorded", rec ? `${ms(rec.answer_ready_mean)}${rec.answer_ready_sd ? ` ± ${ms(rec.answer_ready_sd)}` : ""}` : "—",
@@ -1156,6 +1276,7 @@
 
   function liveCommand() {
     const demo = A.demo;
+    if (demo.session) return demo.session.command;
     const focus = base(A.methods[A.focus] || "");
     const method = A.manifest.methods[focus] ? focus : "e5-further";
     return `bash scripts/demos/0${demo.id}_${demo.key.replace(/-/g, "_")}.sh --live --method ${method}${Object.keys(demo.comparisons).length > 1 ? ` --kind ${A.kind}` : ""}${demo.id === 5 ? " --workers 2" : ""}`;
@@ -1164,16 +1285,25 @@
   function renderLiveBody() {
     const pane = $("#adv-pane-flow"); if (!pane) return;
     const box = el("div", "adv-live"); box.id = "adv-live";
-    box.append(el("p", "adv-why-label", "Live execution — start it in a terminal; the browser never executes commands"));
+    box.append(el("p", "adv-why-label", A.demo.session
+      ? `Live comparison ${A.demo.session.id}: ${A.demo.session.method_label} and the original run now, one after the other`
+      : "Live execution — start it in a terminal; the browser never executes commands"));
     const area = el("textarea"); area.readOnly = true; area.rows = 1; area.value = liveCommand(); area.id = "adv-live-command"; box.append(area);
-    box.append(el("p", "adv-note", `Needs: ${(A.demo.services?.live || []).join(", ") || "no services (deterministic fixture)"}. Check with: bash scripts/advisor_demo.sh --check. A failed live run is kept; the recorded replay stays available.`));
+    if (A.demo.session) {
+      const progress = el("p", "adv-note"); progress.id = "adv-session-progress"; box.append(progress);
+      const go = el("button", "adv-rbtn hidden", "Compare with the original →"); go.type = "button"; go.id = "adv-live-compare";
+      go.onclick = () => selectSession(A.demo.session.id, {tab: "performance", follow: A.followNewest});
+      box.append(go);
+      sessionProgress();
+    } else box.append(el("p", "adv-note", `Needs: ${(A.demo.services?.live || []).join(", ") || "no services (deterministic fixture)"}. Check with: bash scripts/advisor_demo.sh --check. A failed live run is kept; the recorded replay stays available.`));
     const pick = el("label", "adv-select"); pick.id = "adv-live-pick"; pick.append(el("span", "", "Live run"));
     const choose = el("select"); choose.id = "adv-live-select"; choose.onchange = () => { A.liveChoice = choose.value; A.live = null; A.selectedTool = null; A.arrivals = new Map(); pollLive(); };
     pick.append(choose); box.append(pick);
     pane.prepend(box);
     $("#adv-pane-performance")?.replaceChildren(el("div", "adv-timelines", ""));
     $("#adv-pane-performance").firstChild.id = "adv-timelines";
-    $("#adv-flow-host").replaceChildren(el("p", "muted", "Waiting for a live run of this example. Start one with the command above; it appears here automatically."));
+    $("#adv-flow-host").replaceChildren(el("p", "muted", A.demo.session ? "Waiting for the first run of this session to record its first event…"
+      : "Waiting for a live run of this example. Start one with the command above; it appears here automatically."));
   }
 
   async function pollLive() {
@@ -1183,7 +1313,8 @@
     try {
       // /api/runs is ordered newest first (by creation time).
       const runs = (await (await api("/api/runs")).json()).runs || [];
-      const prefix = `live_demo${A.demo.id}_`;
+      const prefix = A.demo.livePrefix || `live_demo${A.demo.id}_`;
+      if (A.demo.session) await refreshSession(token);
       const live = runs.filter((r) => String(r.run_id).startsWith(prefix)).map((r) => r.run_id);
       if (token !== A.token || A.mode !== "live") return;
       if (JSON.stringify(live) !== JSON.stringify(A.liveRuns || [])) {
@@ -1200,7 +1331,7 @@
       if (chosen && !settled) {
         const data = await (await api(`/api/demos/timelines?runs=${encodeURIComponent(chosen)}`, {evaluator: true})).json();
         if (token !== A.token || A.mode !== "live") return;
-        const method = (chosen.match(/^live_demo\d+_(.+?)_w\d+_/) || [])[1] || "e5-further";
+        const method = A.demo.liveMethods?.[chosen] || (chosen.match(/^live_demo\d+_(.+?)_w\d+_/) || [])[1] || "e5-further";
         const fresh = A.live?.run_id !== chosen;
         A.live = {run_id: chosen, method, timeline: data.timelines[0], evaluator: data.evaluator, settledPolls: fresh ? 0 : A.live.settledPolls || 0};
         updateLive(fresh);
@@ -1226,11 +1357,50 @@
     for (const s of A.framework.signals) { const key = `${s.path}@${s.at}`; if (!A.arrivals.has(key)) { A.arrivals.set(key, now + stagger); stagger += 0.12; } }
     const strip = $("#adv-flow-timeline"); const perf = $("#adv-timelines"); const scale = scaleOf([run]);
     if (strip) strip.replaceChildren(timelineBlock(run, 0, lanePlan([run]), scale, true), legend([run]));
-    if (perf) perf.replaceChildren(timelineBlock(run, 0, lanePlan([run]), scale, true));
+    if (A.liveIntro !== t.run_id && t.question) { A.liveIntro = t.run_id; const intro = $(".adv-intro"); if (intro) intro.replaceWith(renderIntro()); }
+    if (perf && A.demo.session) renderSessionPerf(run);
+    else if (perf) perf.replaceChildren(timelineBlock(run, 0, lanePlan([run]), scale, true));
     const terminal = TERMINAL.includes(t.status);
     const nowLine = $("#adv-now"); if (nowLine) nowLine.textContent = `${A.live.run_id} · ${t.status || "RUNNING"}${terminal ? "" : " · updating every second"} · latest event at ${secs(t.duration, 1)}`;
     updateFindings(); updateAnswers(); fillLiveDrawer();
     animateLive();
+  }
+
+  /** Session progress, refreshed every poll: which runs finished, which is running, which is next. */
+  async function refreshSession(token) {
+    try {
+      const sessions = (await (await api("/api/demos/sessions", {evaluator: true})).json()).sessions || [];
+      if (token !== A.token || !A.demo?.session) return;
+      A.sessions = sessions;
+      const fresh = sessions.find((s) => s.id === A.demo.session.id);
+      if (fresh) { const keep = {methods: A.methods, focus: A.focus}; useSession(fresh); Object.assign(A, keep); }
+      // Finished runs of this session are fetched once and shown next to the running one.
+      const done = A.demo.session.runs.filter((r) => TERMINAL.includes(r.status) && r.status !== "CANCELLED" && !A.liveDone.has(r.run_id) && r.run_id !== A.live?.run_id);
+      if (done.length) {
+        const data = await (await api(`/api/demos/timelines?runs=${encodeURIComponent(done.map((r) => r.run_id).join(","))}`, {evaluator: true})).json();
+        if (token !== A.token) return;
+        done.forEach((r, i) => A.liveDone.set(r.run_id, data.timelines[i]));
+        if (A.live?.timeline) renderSessionPerf({method: A.live.method, timeline: A.live.timeline, recorded: {}});
+      }
+      sessionProgress();
+    } catch (error) { console.error(error); }
+  }
+
+  function sessionProgress() {
+    const s = A.demo?.session; const host = $("#adv-session-progress"); if (!s || !host) return;
+    host.textContent = s.runs.map((r) => `${label(r.method)}${s.trials > 1 ? ` (trial ${r.trial})` : ""}: ${r.status === "PENDING" ? "waiting its turn" : r.status.toLowerCase()}`).join(" → ")
+      + (s.status === "FINISHED" ? " · all runs finished and scored" : "");
+    $("#adv-live-compare")?.classList.toggle("hidden", s.status !== "FINISHED");
+  }
+
+  function renderSessionPerf(current) {
+    const perf = $("#adv-timelines"); const s = A.demo?.session; if (!perf || !s) return;
+    const runs = s.runs.map((r) => r.run_id === current.timeline?.run_id ? current
+      : A.liveDone.has(r.run_id) ? {method: r.method, timeline: A.liveDone.get(r.run_id), recorded: {}} : null).filter((r) => r && r.timeline?.available !== false);
+    if (!runs.length) return;
+    const plan = lanePlan(runs); const scale = scaleOf(runs);
+    perf.replaceChildren(el("p", "adv-sub", "Live session so far, on one shared time scale (finished runs and the running one)."),
+      ...runs.map((r, i) => timelineBlock(r, i, plan, scale, i === runs.length - 1)), legend(runs));
   }
 
   function animateLive() {

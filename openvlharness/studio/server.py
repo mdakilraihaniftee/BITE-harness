@@ -274,6 +274,13 @@ def create_app(
             return {"available": False}
         return {"available": True, "manifest": _strip_evaluations(manifest, is_evaluator(x_studio_evaluator_token, request))}
 
+    @app.get("/api/demos/sessions", dependencies=[Depends(authorize)])
+    def demo_sessions(
+        request: Request,
+        x_studio_evaluator_token: Annotated[str | None, Header()] = None,
+    ):
+        return {"sessions": _strip_evaluations(demo_index.sessions(), is_evaluator(x_studio_evaluator_token, request))}
+
     @app.get("/api/demos/timelines", dependencies=[Depends(authorize)])
     def demo_timelines(
         request: Request,

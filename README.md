@@ -59,6 +59,14 @@ bash scripts/advisor_demo.sh --presentation
 bash scripts/demos/01_visual_dependency.sh   # also 04_planning_speculation, monte_carlo, 03_spatial_reasoning, 05_multi_agent
 ```
 
+To run an example **live** instead (nothing pre-recorded), compare any methodology with the
+original runtime (Raw, OFF) on a dataset row of your choice. Both runs execute now, one after
+the other, with the same inputs and number of workers:
+
+```bash
+bash scripts/demos/live_compare.sh --dataset CountQA --example 315 --method e5-further --workers 2
+```
+
 See [ADVISOR_DEMONSTRATION.md](docs/ADVISOR_DEMONSTRATION.md) for commands, live mode,
 talking points and limitations.
 
