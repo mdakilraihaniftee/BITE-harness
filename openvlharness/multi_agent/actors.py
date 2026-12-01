@@ -39,8 +39,9 @@ def _evidence_refs(trajectory: dict[str, Any]) -> list[str]:
 class AgentFactory:
     """Construct a new MainAgent, adapter, capability set, and memory factory per actor."""
 
-    def __init__(self, builder: Callable[..., Any] | None = None) -> None:
+    def __init__(self, builder: Callable[..., Any] | None = None, *, exclude_local_coding: bool = False) -> None:
         self.builder = builder
+        self.exclude_local_coding = exclude_local_coding
 
     def create(
         self,
@@ -54,9 +55,12 @@ class AgentFactory:
             agent = self.builder(config, actor_id, tool_access)
         else:
             resolved = load_agent_config(config)
+            tools = resolved["capabilities"]["tools"]
             if not tool_access:
-                resolved = copy.deepcopy(resolved)
                 resolved["capabilities"]["tools"] = {}
+            elif self.exclude_local_coding:
+                # The existing Python executor can read the local dataset files.
+                tools.pop("coding", None)
             agent = build_agent(resolved)
             if actor_id == "coordinator":
                 agent.system_prompt = (
@@ -360,7 +364,10 @@ class WorkerAgent:
         trajectory: dict[str, Any] = {}
         try:
             result = self._generate(prompt, original_input, "")
-            trajectory = result.get("extra_records", {}).get("trajectory", {})
+            extra = result.get("extra_records", {})
+            trajectory = extra.get("trajectory", {})
+            if extra.get("tool_detections"):
+                trajectory["tool_detections"] = extra["tool_detections"]
             self.agent.budget_guard.manager.record_usage(
                 result.get("extra_records", {}).get("usage", {})
             )
@@ -453,7 +460,10 @@ class WorkerAgent:
         status = WorkerStatus.COMPLETED
         try:
             generated = self._generate(prompt, original_input, suffix)
-            trajectory = generated.get("extra_records", {}).get("trajectory", {})
+            extra = generated.get("extra_records", {})
+            trajectory = extra.get("trajectory", {})
+            if extra.get("tool_detections"):
+                trajectory["tool_detections"] = extra["tool_detections"]
             self.agent.budget_guard.manager.record_usage(
                 generated.get("extra_records", {}).get("usage", {})
             )
@@ -879,7 +889,7 @@ class CoordinatorAgent:
         return status
 
     def synthesize(
-        self, original_task: str, results: list[WorkerResult]
+        self, original_task: str, results: list[WorkerResult], *, output_contract: str = ""
     ) -> dict[str, Any]:
         self.drain_inbox()
         public_messages = [
@@ -899,7 +909,7 @@ class CoordinatorAgent:
             "disagreements and shared evidence origins, and do not use majority vote alone. Return the best final "
             "answer, qualified when uncertainty remains. Stop once the available evidence supports the task; "
             "do not request extra analysis merely because tools or budget remain.\n"
-            f"Original task: {original_task}\nWorker results: {json.dumps(summaries, ensure_ascii=False)}\n"
+            f"{output_contract}Original task: {original_task}\nWorker results: {json.dumps(summaries, ensure_ascii=False)}\n"
             f"Public messages: {json.dumps(public_messages, ensure_ascii=False)}"
         )
         started = time.monotonic()

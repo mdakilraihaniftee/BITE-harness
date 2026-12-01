@@ -1,0 +1,12 @@
+# Local judge and answer extractor for the PARSEC-VL downstream benchmark suite.
+# Qwen3-VL-8B-Instruct served by the local vLLM endpoint (no paid API).
+# The paper used this model for SimpleVQA and FREAK-VQA and as the fallback option /
+# yes-no extractor, but GPT-4o for the search and deep-research benchmarks (MMSearch,
+# MMSearch-Plus, RealX-Bench, FVQA, HLE-VL, BrowseComp-VL). Scores produced with this
+# file on those benchmarks are an alternative-judge configuration, not the paper's.
+judge_config_version: parsec_local_qwen3_vl_8b_v1
+model_name: Qwen/Qwen3-VL-8B-Instruct
+api_base: http://127.0.0.1:8222/v1/chat/completions
+key: EMPTY
+retry: 3
+nproc: 4

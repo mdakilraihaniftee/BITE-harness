@@ -35,6 +35,7 @@ const profile = mkdtempSync(join(tmpdir(), "studio-chrome-"));
 const chrome = spawn(CHROME, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
   "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--window-size=1600,1000", "about:blank"],
 {stdio: ["ignore", "ignore", "pipe"]});
+process.on("exit", () => { if (!chrome.killed) chrome.kill("SIGTERM"); });
 const wsUrl = await new Promise((resolve, reject) => {
   let buffer = "";
   chrome.stderr.on("data", (chunk) => { buffer += chunk; const match = /DevTools listening on (ws:\/\/\S+)/.exec(buffer); if (match) resolve(match[1]); });
@@ -135,6 +136,67 @@ const strip = `({gt: document.querySelector('#gt-value').textContent, gtState: d
   final: document.querySelector('#final-value').textContent, evaluation: document.querySelector('#eval-label').textContent, evalHidden: document.querySelector('#eval-label').classList.contains('hidden'),
   round: document.querySelector('#as-round').textContent, sticky: getComputedStyle(document.querySelector('#answer-strip')).position})`;
 async function waitFor(expression, timeout = 15000) { const end = Date.now() + timeout; while (Date.now() < end) { if (await evaluate(expression).catch(() => false)) return true; await sleep(200); } return false; }
+
+if (args.downstream) {
+  await open("fixture_fsc147_val", {evaluator: false, technical: false});
+  await evaluate(`document.querySelector("#dataset-browser").open = true; true`);
+  check("dataset catalog loaded", await waitFor(`document.querySelector("#dataset-select").options.length >= 157`));
+  await evaluate(`document.querySelector("#dataset-preview-form").requestSubmit(); true`);
+  check("prepared counting row previews the public image", await waitFor(`document.querySelector("#dataset-preview img")?.complete && document.querySelector("#dataset-command").value.includes("FSC147_val")`));
+  await shot("dataset-catalog", "#dataset-browser");
+  await evaluate(`document.querySelector("#dataset-browser").open = false; true`);
+  check("counting final answer", await evaluate(`document.querySelector("#final-value").textContent === "4"`));
+  await shot("counting-investigation", "#answer-strip");
+  await open("fixture_fscd_147_bbox_val", {evaluator: false, technical: false});
+  check("predicted boxes appear on the original image", await waitFor(`document.querySelectorAll(".dataset-overlay.prediction rect").length === 1 && document.querySelector("#dataset-images img")?.complete`));
+  check("viewer cannot see reference boxes", await waitFor(`document.querySelector("#gt-cell").dataset.state === "ACCESS_DENIED" && !document.querySelector(".dataset-overlay.reference")`));
+  await shot("grounding-predictions", "#dataset-evidence");
+  await open("fixture_fscd_147_bbox_val", {evaluator: true, technical: false});
+  check("evaluator sees authorized reference boxes", await waitFor(`document.querySelectorAll(".dataset-overlay.reference rect").length === 1 && document.querySelector("#dataset-images img")?.complete`));
+  await shot("grounding-authorized-evaluation", "#dataset-evidence");
+  await evaluate(`setReplayIndex(0); true`);
+  check("early replay hides final and authorized overlays", await waitFor(`!document.querySelector(".dataset-overlay.reference, .dataset-overlay.prediction") && document.querySelector("#final-value").textContent === "—" && document.querySelector("#gt-cell").dataset.state === "SEALED"`));
+  await open("fixture_odinw13_bbox_val_qwen3", {evaluator: false, technical: false});
+  check("multi-category bbox output appears as two boxes", await waitFor(`document.querySelectorAll(".dataset-overlay.prediction rect").length === 2 && document.querySelector("#dataset-images img")?.complete`));
+  await shot("multi-category-detection", "#dataset-evidence");
+  await open("fixture_realworldqa", {evaluator: false, technical: false});
+  check("multiple-choice answer and options visible", await waitFor(`document.querySelector("#final-value").textContent === "B" && document.querySelector("#as-task").textContent.includes("Options")`));
+  await shot("multiple-choice-vqa", "#answer-strip");
+  await open("fixture_simplevqa", {theme: "dark", evaluator: false, technical: false});
+  check("open-ended answer visible in dark theme", await waitFor(`document.querySelector("#final-value").textContent === "Colored circles."`));
+  await shot("open-ended-vqa", "#answer-strip");
+  await open("fixture_mmsibench_wo_circular", {evaluator: false, technical: false});
+  check("both spatial input images are rendered in order", await waitFor(`[...document.querySelectorAll("#dataset-images img")].map(img => img.complete && img.alt).join(",") === "input_image_1,input_image_2"`));
+  await shot("multi-image-spatial", "#dataset-evidence");
+  await open("fixture_ocr_plan", {evaluator: false, technical: false});
+  check("OCR fixture has recorded OCR and Zoom evidence", await waitFor(`state.events.some(e => e.event_type === "TOOL_CALL_COMPLETED" && e.tool_name === "OCR_Tool") && state.events.some(e => e.event_type === "TOOL_CALL_COMPLETED" && e.tool_name === "Zoom_In_Tool")`));
+  await shot("parallel-execution-timeline", "#parsec-panel");
+  await evaluate(`(() => {
+    const crop = state.events.findLast(e => e.event_type === "TOOL_CALL_COMPLETED" && e.tool_name === "OCR_Tool");
+    selectEvent(crop.event_id);
+    return true;
+  })()`);
+  check("crop OCR opens recorded result and linked image", await waitFor(`document.querySelector("#tool-action")?.textContent.includes("EXIT 42") && document.querySelector("#tool-action img")?.complete`));
+  await shot("ocr-crop-evidence", "#tool-action");
+  await evaluate(`document.querySelector("#dataset-browser").open = true; window.scrollTo(0, 0); true`);
+  await waitFor(`[...document.querySelector("#dataset-select").options].some(option => option.value === "MMSearch")`);
+  await evaluate(`(() => {
+    document.querySelector("#dataset-select").value = "MMSearch";
+    document.querySelector("#dataset-select").dispatchEvent(new Event("change"));
+    document.querySelector("#dataset-preview-form").requestSubmit();
+    return true;
+  })()`);
+  const searchAvailable = await evaluate(`datasetChoice().data_status === "TABLE_PRESENT"`);
+  if (!searchAvailable) {
+    check("missing search dataset shows an explicit blocked preview", await waitFor(`document.querySelector("#dataset-status").textContent.includes("local TSV missing")`));
+    await shot("search-data-unavailable", "#dataset-browser");
+  }
+  const unexpected = problems.filter((item) => !/status of (40[13]|422)/.test(item));
+  check("no unexpected browser errors", unexpected.length === 0, unexpected.slice(0, 5).join(" | "));
+  writeFileSync(join(OUT, "browser-downstream-report.json"), `${JSON.stringify({checks, problems}, null, 2)}\n`);
+  socket.close(); chrome.kill("SIGTERM"); await sleep(300); rmSync(profile, {recursive: true, force: true});
+  process.exit(checks.some((item) => !item.ok) ? 1 : 0);
+}
 
 // Follow an actual in-progress inference, using the same browser as replay checks.
 if (args.live) {

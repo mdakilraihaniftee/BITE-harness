@@ -123,7 +123,10 @@ class MainAgent:
             for m in input_messages(question, system, self.user_prefix)
         ]
         initial = memory.start(question)
-        if initial:
+        # The inventory lists image IDs "for tool calls". An agent without tools (the
+        # multi-agent coordinator) cannot use them, and "No images are available" there
+        # misled it into discarding workers' grounded evidence, so it is not added.
+        if initial and self.capabilities:
             history.append(self.adapter.encode_message(initial))
             self._emit(
                 "MEMORY_READ",
@@ -533,6 +536,29 @@ class MainAgent:
                 "virtual": VirtualCall(call["id"], call["name"], call["args"]),
                 "started_event": None, "tool_latency": None, "images_before": None}
 
+    def _reserve_nested_model_requests(self, name):
+        """Charge model requests a tool makes on the agent's behalf (e.g. code generation).
+
+        The tool-call reservation has already been granted. If the model-request budget
+        cannot cover the nested requests, that tool-call charge is returned (the call
+        never dispatches) and the call is denied.
+        """
+        nested = int(getattr(self.capabilities.get(name), "nested_model_requests", 0) or 0)
+        if self.budget_guard is None or nested <= 0:
+            return True
+        granted = 0
+        for _ in range(nested):
+            if not self.budget_guard.reserve("model_requests"):
+                break
+            granted += 1
+        if granted == nested:
+            return True
+        manager = self.budget_guard.manager
+        if granted:
+            manager.release(self.budget_guard.agent_id, "model_requests", granted, reason="nested_model_budget_denied")
+        manager.release(self.budget_guard.agent_id, "tool_calls", 1, reason="nested_model_budget_denied")
+        return False
+
     def _execute_tool_call(self, slot, memory, observer):
         """Run one call in this thread (the default, sequential path)."""
         call, invocation_id, request_event = slot["call"], slot["invocation_id"], slot["request_event"]
@@ -562,6 +588,12 @@ class MainAgent:
                     virtual,
                     "budget_denied",
                     "The actor or global multi-agent tool-call budget is exhausted.",
+                )
+            elif not self._reserve_nested_model_requests(call["name"]):
+                result = failure(
+                    virtual,
+                    "budget_denied",
+                    "The model-request budget cannot cover this tool's nested model request.",
                 )
             else:
                 if observer is not None and not isinstance(
@@ -648,6 +680,10 @@ class MainAgent:
         if result.detection:
             detection = copy.deepcopy(result.detection)
             detection["tool_call_idx"] = len(detections)
+            arguments = call.get("args") or {}
+            if call["name"] == "Visual_Grounding_Tool" and isinstance(arguments.get("image_id"), str):
+                detection["image_ref"] = arguments["image_id"]
+                detection["tool_call_id"] = call["id"]
             detection["boxes_xyxy_pixels"] = [
                 list(map(float, box[:4]))
                 for box in detection["boxes_xyxy_pixels"]

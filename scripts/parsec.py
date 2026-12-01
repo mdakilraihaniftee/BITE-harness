@@ -12,6 +12,7 @@
   python scripts/parsec.py outcome-model           # empirical outcome model from recorded runs
   python scripts/parsec.py demo                    # one-command course demonstration (no model)
   python scripts/parsec.py figures                 # course figures from recorded results
+  python scripts/parsec.py benchmarks ...          # downstream benchmark catalog, suites, runs, evaluation
 
 Outputs (raw JSON plus a Markdown summary) go to outputs/parsec_vl/<command>/.
 """
@@ -544,6 +545,13 @@ def cmd_performance(args) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from parsec_datasets import add_commands, passthrough
+
+    forwarded = passthrough(sys.argv[1:] if argv is None else list(argv))
+    if forwarded is not None:
+        return forwarded
+    add_commands(sub)
     p = sub.add_parser("profile", help="profile recorded runs from their event logs")
     p.add_argument("runs", nargs="*", help="run directories (default: every run in --runs-dir)")
     p.add_argument("--runs-dir", default="outputs/multi_agent")

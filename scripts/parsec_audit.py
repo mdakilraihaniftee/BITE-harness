@@ -525,6 +525,10 @@ def verify(quick, *, resume=None, max_stages=None):
     for label, target in (("PARSEC unit tests", "tests/parsec_vl"), ("Studio tests", "tests/studio")):
         junit = r.out / (label.split()[0].lower() + "_tests.xml")
         r.command(label, [sys.executable, "-m", "pytest", target, "-q", f"--junitxml={junit}"], junit=junit)
+    junit = r.out / "benchmark_tests.xml"
+    r.command("Benchmark integration tests", [sys.executable, "-m", "pytest", "tests/evaluation/test_benchmark_suite.py",
+              "tests/evaluation/test_parsec_datasets.py", "tests/test_benchmark_runtime_safety.py",
+              "tests/studio/test_benchmark_explorer.py", "-q", f"--junitxml={junit}"], junit=junit)
     if not quick:
         junit = r.out / "retained_tests.xml"
         r.command("Full retained tests", [sys.executable, "-m", "pytest", "tests", "-q", f"--junitxml={junit}"], junit=junit)

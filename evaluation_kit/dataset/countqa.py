@@ -10,6 +10,7 @@ import os.path as osp
 
 import pandas as pd
 
+from .local_access import require_download_permission
 from .image_vqa import ImageVQADataset
 from ..smp import *
 from ..smp.file import LMUDataRoot, get_intermediate_file_path
@@ -62,6 +63,7 @@ class CountQA(ImageVQADataset):
     def load_data(self, dataset):
         tsv_path = osp.join(LMUDataRoot(), f'{dataset}.tsv')
         if not osp.exists(tsv_path):
+            require_download_permission(tsv_path)
             build_countqa_tsv(tsv_path)
         return super().load_data(dataset)
 

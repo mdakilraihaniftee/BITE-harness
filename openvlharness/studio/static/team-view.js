@@ -160,7 +160,8 @@
       } else {
         parts.estimate = h("div", "coord-estimate");
         parts.estimateValue = h("strong", "", "—"); parts.estimateNote = h("span", "muted", "");
-        parts.estimate.append(h("span", "", "Current estimate"), parts.estimateValue, parts.estimateNote);
+        parts.estimateLabel = h("span", "", "Current estimate");
+        parts.estimate.append(parts.estimateLabel, parts.estimateValue, parts.estimateNote);
         card.append(parts.estimate);
       }
       parts.activity = h("div", "activity-line", ""); card.append(parts.activity);
@@ -293,7 +294,7 @@
         if (parts.subtask && record.subtask) { const text = `Subtask: ${record.subtask}`; if (parts.subtask.textContent !== text) { parts.subtask.textContent = text; parts.subtask.title = record.subtask; } }
         if (id !== "coordinator") {
           const candidate = record.candidate === null || record.candidate === undefined ? "—" : String(record.candidate).slice(0, 40);
-          parts.candidate.textContent = `Candidate: ${candidate}`;
+          parts.candidate.textContent = `${window.StudioTaskLabels?.labels().candidate || "Candidate"}: ${candidate}`;
           let total = 0;
           for (const [toolId, chip] of parts.tools) {
             const name = chip.querySelector(".chip-name").textContent;
@@ -386,6 +387,7 @@
       const parts = this.cards.get("coordinator"); if (!parts || !parts.estimateValue) return;
       if (!answer) { parts.estimateValue.textContent = "—"; parts.estimateNote.textContent = ""; return; }
       const e = answer.estimate;
+      if (parts.estimateLabel) parts.estimateLabel.textContent = window.StudioTaskLabels?.labels().short || "Current estimate";
       const value = e.value === null || e.value === undefined ? (e.status === "unresolved" ? "Unresolved" : e.status === "abstained" ? "Abstained" : "No estimate yet") : String(e.value);
       parts.estimateValue.textContent = value;
       parts.estimate.dataset.status = e.status;

@@ -186,3 +186,11 @@ def test_parsec_view_model(tmp_path) -> None:
         env={"PARSEC_RUNS": str(data), "PATH": str(Path(NODE).parent)},
     )
     assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-2000:]
+
+
+def test_benchmark_explorer_module() -> None:
+    result = subprocess.run(
+        [NODE, "--test", str(ROOT / "tests/studio/js/benchmarks.test.cjs")],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

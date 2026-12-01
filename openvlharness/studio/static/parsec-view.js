@@ -521,7 +521,7 @@
     // -- plans and DAG --
     renderPlans(body) {
       const plans = this.model.plans;
-      if (!plans.length) { body.append(h("p", "pv-empty", "No action plan was proposed in this run (scheduler data only).")); return; }
+      if (!plans.length) { body.append(h("p", "pv-empty", "No multi-action plan declared during this investigation. Each tool call followed the original single-action execution protocol (scheduler data only).")); return; }
       const index = this.planIndex >= 0 && this.planIndex < plans.length ? this.planIndex : plans.length - 1;
       const entry = plans[index];
       const pick = h("div", "pv-controls");

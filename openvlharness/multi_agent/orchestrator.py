@@ -397,7 +397,8 @@ class MultiAgentOrchestrator:
         return emit
 
     def _record_initial_inputs(
-        self, original_task: str, original_input: list[dict[str, Any]]
+        self, original_task: str, original_input: list[dict[str, Any]],
+        public_task: dict[str, Any] | None = None,
     ) -> None:
         started = self.events.emit(
             "orchestrator",
@@ -422,8 +423,8 @@ class MultiAgentOrchestrator:
         for item in original_input:
             if item.get("type") == "image" and isinstance(item.get("value"), str):
                 value = item["value"]
+                image_index += 1
                 if not value.startswith(("http://", "https://", "data:image/")):
-                    image_index += 1
                     try:
                         refs.append(
                             self.artifacts.register_file(
@@ -437,7 +438,10 @@ class MultiAgentOrchestrator:
         self.events.emit(
             "orchestrator",
             "TASK_RECEIVED",
-            {"original_task": original_task},
+            {
+                "original_task": original_task,
+                **({"dataset_task": public_task} if public_task else {}),
+            },
             summary="Received the immutable original task and authorized visual inputs.",
             parent_event_id=started["event_id"],
             artifact_refs=refs,
@@ -874,7 +878,8 @@ class MultiAgentOrchestrator:
         return results
 
     def run(
-        self, original_task: str, original_input: list[dict[str, Any]]
+        self, original_task: str, original_input: list[dict[str, Any]], *,
+        public_task: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         results: list[WorkerResult] = []
         run_began = time.monotonic()
@@ -882,7 +887,7 @@ class MultiAgentOrchestrator:
         final: dict[str, Any] = {"final_answer": None, "final_status": "FAILED"}
         failure: str | None = None
         try:
-            self._record_initial_inputs(original_task, original_input)
+            self._record_initial_inputs(original_task, original_input, public_task)
             self._transition(RunStatus.INITIALIZING)
             self._initialize()
             # Publish the constructed actor topology before any inference so a
@@ -957,7 +962,13 @@ class MultiAgentOrchestrator:
                         original_task, results, evidence, allow_follow_up=False
                     )
                 self._transition(RunStatus.SYNTHESIZING)
-                final = self.coordinator.synthesize(original_task, results)
+                contract = ""
+                if public_task:
+                    contract = "Follow the benchmark's requested answer format exactly in the answer tags. "
+                    if public_task.get("answer_format") in {"bounding_boxes", "category_labeled_boxes", "masks"} \
+                            or public_task.get("task_type") in {"boxes", "masks"}:
+                        contract += "Preserve the requested JSON structure, using the benchmark's image and coordinate frame. "
+                final = self.coordinator.synthesize(original_task, results, output_contract=contract)
                 self.estimates.finalize(
                     final.get("final_answer"),
                     evidence=self._latest_reports(),

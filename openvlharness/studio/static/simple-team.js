@@ -130,7 +130,8 @@
         parts.now.classList.toggle("muted", !now);
         if (id === "coordinator") {
           const e = ctx.estimate; const value = e && e.value !== null && e.value !== undefined ? e.value : null;
-          parts.answer.textContent = value !== null ? `Current estimate: ${value}${e.status === "final" ? " (final)" : ""}` : "No estimate yet";
+          const label = window.StudioTaskLabels?.labels().short || "Current estimate";
+          parts.answer.textContent = value !== null ? `${label}: ${value}${e.status === "final" ? " (final)" : ""}` : "No estimate yet";
         } else {
           const a = ctx.answers?.get(id); parts.answer.textContent = a ? `Answer: ${a}` : "No answer yet";
         }
