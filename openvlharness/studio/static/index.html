@@ -17,6 +17,10 @@
     </div>
     <div class="connection-controls">
       <label><span class="sr-only">Select run</span><select id="run-select" disabled><option>Select a run</option></select></label>
+      <div id="view-switch" class="segmented view-switch hidden" role="radiogroup" aria-label="Presentation or technical view">
+        <button type="button" role="radio" data-view="advisor" aria-checked="true" title="Simplified research presentation">Advisor View</button>
+        <button type="button" role="radio" data-view="technical" aria-checked="false" title="Complete Investigation Studio">Technical View</button>
+      </div>
       <span id="connection-state" class="status-chip idle">Disconnected</span>
       <div class="segmented theme-switch" role="radiogroup" aria-label="Color theme">
         <button type="button" role="radio" data-theme-choice="light" aria-checked="false" title="Light theme">Light</button>
@@ -29,6 +33,8 @@
   <main>
     <!-- Connection and link problems are shown here, never only inside a collapsed section. -->
     <div id="app-notice" class="graph-notice app-notice hidden" role="status" aria-live="polite"></div>
+
+    <section id="advisor-view" class="advisor-view hidden" aria-label="Advisor View"></section>
 
     <details id="demo-panel" class="panel bench-explorer hidden" open>
       <summary class="panel-heading"><div><p class="eyebrow">Advisor demonstrations</p><h2>PARSEC-VL in five investigations</h2></div><span id="demo-status" class="muted">Recorded replay · switch methodologies without editing code</span></summary>
@@ -377,6 +383,8 @@
   <script src="/static/architecture-graph.js" defer></script>
   <script src="/static/benchmarks.js" defer></script>
   <script src="/static/demos.js" defer></script>
+  <script src="/static/advisor-flow.js" defer></script>
+  <script src="/static/advisor.js" defer></script>
   <script src="/static/app.js" defer></script>
 </body>
 </html>

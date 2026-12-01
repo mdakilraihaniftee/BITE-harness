@@ -354,7 +354,8 @@ shards.
 | `bm654` | 33 | 182 / 182 | 182 / 182 | 3,341 / 3,341 (4 shards) |
 | `bm654w2` | 6 | 12 / 12 | 12 / 12 | 249 / 249 (3 shards) |
 | Retained Studio suites (`scripts/verify_studio_browser.py` with the archived performance trace) | — | — | — | 351 / 351 |
-| Advisor demonstrations (`scripts/verify_demo_browser.py`; 34 methodology replays, 20 screenshots) | 5 demos | — | 34 / 34 | 171 / 171 |
+| Advisor demonstrations, Advisor View with animated framework and 2 live runs (`scripts/verify_demo_browser.py --live-fixture --real-live`) | 5 demos + extra | — | — | 313 / 313 |
+| Advisor demonstrations, Technical View (same command; 34 methodology replays) | 5 demos | — | 34 / 34 | 169 / 169 |
 
 Every selected example is checked through the explorer for discoverability, its
 official sample ID, ordered images, prompt identity and format, the launch command,

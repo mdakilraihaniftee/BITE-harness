@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
- * Headless-Chrome verification of the advisor demonstrations in the Investigation Studio.
+ * Headless-Chrome verification of the advisor demonstrations in the Investigation Studio's Technical View.
  *
  *   STUDIO_VIEWER_TOKEN=... STUDIO_EVALUATOR_TOKEN=... node scripts/studio_demo_browser.mjs \
  *     --base http://127.0.0.1:PORT --manifest outputs/parsec_vl/demos/manifest.json --out <dir>
@@ -67,7 +67,8 @@ async function open(fragment = {}, {evaluator = true, theme = "light"} = {}) {
   problems = [];
   await evaluate(`localStorage.setItem("studio.theme", ${JSON.stringify(theme)}); localStorage.setItem("studio.flowAnimation", "off"); true`);
   loads += 1;
-  await send("Page.navigate", {url: `${BASE}/?view=${loads}#${new URLSearchParams({ticket: await ticket(evaluator), ...fragment})}`});
+  // This suite checks the complete Studio, so it opens the Technical View (the Advisor View has its own suite).
+  await send("Page.navigate", {url: `${BASE}/?view=${loads}#${new URLSearchParams({ticket: await ticket(evaluator), view: "technical", ...fragment})}`});
   await waitFor(`typeof state !== "undefined" && state.connected && window.StudioDemos?.state.manifest`, 20000);
 }
 async function shot(name, selector = null, label = "REAL") {

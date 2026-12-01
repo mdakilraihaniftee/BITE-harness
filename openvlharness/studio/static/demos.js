@@ -31,6 +31,7 @@
       if (!data.available) return;
       D.manifest = data.manifest;
       renderNav();
+      window.StudioAdvisor?.setManifest(D.manifest);
       if (D.pending) { const pending = D.pending; D.pending = null; apply(pending); }
       else if (!D.demo && !D.section) select(D.manifest.demos[0].id);
     } catch (error) {
@@ -345,6 +346,7 @@
 
   function apply(params) {
     if (!D.manifest) { D.pending = params; return; }
+    window.StudioAdvisor?.apply(params);
     if (params.section) return showSection(params.section);
     if (params.demo) select(params.demo, {kind: params.kind, compare: params.compare ? params.compare.split(",") : null, method: params.method});
     if (params.method && !params.compare) {
@@ -354,5 +356,5 @@
     $("#demo-panel").open = true;
   }
 
-  window.StudioDemos = {load, apply, select, showSection, state: D};
+  window.StudioDemos = {load, apply, select, showSection, openReplay, state: D};
 })();

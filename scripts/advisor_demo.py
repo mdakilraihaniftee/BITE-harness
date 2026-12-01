@@ -66,7 +66,7 @@ DEMO_DEFINITIONS = [
             "fixed": {"label": "Fixed workload: one researcher-authored plan on the real tools",
                       "evidence": "CONTROLLED PLAN + REAL TOOLS", "pattern": "demo1_fixed_{method}_t{trial}",
                       "methods": ["raw", "sequential", "parallel", "critical-path", "e5-further"],
-                      "default": ["sequential", "critical-path", "e5-further"], "primary": "e5-further", "note": FIXED_NOTE},
+                      "default": ["sequential", "e5-further"], "primary": "e5-further", "note": FIXED_NOTE},
             "adaptive": {"label": "Natural investigation: real Qwen3-VL-8B explicitly asked to plan",
                          "evidence": "REAL (explicitly prompted to declare a plan)",
                          "runs": {"raw": ["demo1_sign_real_off_t1"], "e5-further": ["demo1_sign_real_e5further_t1"]},
@@ -95,7 +95,7 @@ DEMO_DEFINITIONS = [
                          "note": "Each search depends on the previous answer, so one worker's searches are sequential; overlap appears only between workers."},
         },
         "annotation": [
-            "Researcher annotation (not model output): the worker grounds the book in the lower-right corner, reads the author with OCR, then follows a chain of searches (author → film → sequel → poster actor → birth year).",
+            "Researcher annotation (not model output): the worker recognizes a book title in the image, grounds the book by that title, then follows a chain of four text searches.",
             "Each query uses the previous search result, so these remote requests are a genuine dependency chain inside one worker.",
             "With two workers, independent remote searches from different workers overlap freely; local GPU tools (one SAM3 slot) cannot.",
             "Search results and visited pages are shown exactly as returned; the auxiliary-model summary is labelled as model-generated.",
@@ -261,7 +261,8 @@ def _demo5_runs() -> dict:
         candidates.append({"key": key, "dataset": dataset, "sample": sample, "two_worker": two, "one_worker": one,
                            "correct": (row["evaluation"] or {}).get("correct"), "tools": row["physical_tool_calls"],
                            "queue_wait": row["queue_wait_seconds"], "overlap": row["overlapping_tool_pairs"]})
-    chosen = sorted([c for c in candidates if c["correct"]], key=lambda c: (-c["overlap"], -c["queue_wait"], -c["tools"]))
+    # Resource contention (scheduler queue waiting) is the mechanism this demonstration explains.
+    chosen = sorted([c for c in candidates if c["correct"]], key=lambda c: (-c["queue_wait"], -c["overlap"], -c["tools"]))
     return {"attempts": candidates, "chosen": chosen[0] if chosen else None}
 
 
@@ -415,7 +416,7 @@ def _search_usage() -> int:
     return total + 2  # readiness probe
 
 
-def live(demo: dict, method: str, workers: int, session, kind: str | None = None) -> int:
+def live(demo: dict, method: str, workers: int, session, kind: str | None = None, pace: float | None = None) -> int:
     from openvlharness.studio import lifecycle
 
     if method not in METHODS:
@@ -434,7 +435,9 @@ def live(demo: dict, method: str, workers: int, session, kind: str | None = None
         return 3
     _, scheduler, profile = METHODS[method]
     stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
-    run_id = f"live_demo{demo['id']}_{method}_w{workers}_{stamp}"
+    if pace and demo["id"] != 4:
+        raise SystemExit("--pace applies only to the scripted speculation fixture (04_planning_speculation.sh)")
+    run_id = f"live_demo{demo['id']}_{method}_w{workers}_{stamp}{'_paced' if pace else ''}"
     environment = dict(os.environ, OPENVLHARNESS_PYTHON_SANDBOX="required", TRANSFORMERS_NO_ADVISORY_WARNINGS="1")
     options = ["--num-agents", str(workers), "--tool-scheduler", scheduler, "--worker-memory", "--estimate-updates",
                "--follow-up-rounds", "0", "--agent-config", AGENT_CONFIG, "--output-dir", str(RUNS), "--run-id", run_id]
@@ -449,7 +452,7 @@ def live(demo: dict, method: str, workers: int, session, kind: str | None = None
             raise SystemExit(f"The fixed workload supports: {', '.join(METHOD_SETTINGS)}")
         command = [sys.executable, str(ROOT / "scripts/demo_record.py"), "--fixed-live", method, run_id]
     elif demo["id"] == 4:
-        command = [sys.executable, str(ROOT / "scripts/demo_record.py"), "--speculation-live", method, run_id]
+        command = [sys.executable, str(ROOT / "scripts/demo_record.py"), "--speculation-live", method, run_id] + ([str(pace)] if pace else [])
     elif demo["id"] == 1:
         command = [sys.executable, "-m", "openvlharness.multi_agent.run", "--task", SIGN_TASK, "--image",
                    str(DEMOS / "inputs" / "sign_scene.png"), *options]
@@ -513,6 +516,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--freeze", action="store_true", help="Rebuild the manifest from the recordings")
     parser.add_argument("--section", choices=("montecarlo", "summary"), help="Open a supplementary view")
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--technical", action="store_true", help="Open the full Technical View instead of the Advisor View")
+    parser.add_argument("--play", action="store_true", help="Start the Advisor View replay from the beginning automatically")
+    parser.add_argument("--pace", type=float, help="Live speculation fixture only: seconds per scripted model/tool step (viewing aid)")
     args = parser.parse_args(argv)
     os.chdir(ROOT)
     if args.freeze:
@@ -554,9 +560,10 @@ def main(argv: list[str] | None = None) -> int:
         if not demo:
             raise SystemExit("--live needs --example N")
         method = requested[0] if requested else "e5-further"
-        return live(demo, method, args.workers, session, kind)
-    fragment = {"demo": str(demo["id"]) if demo else ("" if not args.section else ""), "kind": kind or "",
-                "section": args.section or ""}
+        return live(demo, method, args.workers, session, kind, args.pace)
+    fragment = {"demo": str(demo["id"]) if demo else "", "kind": kind or "",
+                "section": args.section or "", "view": "technical" if args.technical else "",
+                "play": "1" if args.play else ""}
     if demo and len(requested) > 1:
         fragment["compare"] = ",".join(requested)
     elif demo and requested:
@@ -564,10 +571,17 @@ def main(argv: list[str] | None = None) -> int:
     elif demo and kind:  # default: the verified recorded replay of this demonstration
         fragment["method"] = demo["comparisons"][kind].get("primary") or ""
     link = _link(session, **fragment)
-    print("PARSEC-VL Advisor Demonstration — recorded replay (no GPU, model or search needed)\n")
-    for item in manifest["demos"]:
-        print(f"  {item['id']}. {item['title']}")
-    print("  6. Monte Carlo scaling results\n  7. Performance summary\n")
+    print("PARSEC-VL Advisor Demonstration — recorded replay (no GPU, model or search needed)")
+    print(f"Opens in {'Technical' if args.technical else 'Advisor'} View; switch views with the "
+          "Advisor View | Technical View control at the top right.\n")
+    for line in ("1 · Dependency-aware execution   bash scripts/demos/01_visual_dependency.sh",
+                 "2 · Planning & speculation      bash scripts/demos/04_planning_speculation.sh",
+                 "3 · Multicore Monte Carlo       bash scripts/demos/monte_carlo.sh",
+                 "4 · Multi-image spatial         bash scripts/demos/03_spatial_reasoning.sh",
+                 "5 · Multi-agent resources       bash scripts/demos/05_multi_agent.sh",
+                 "+ Visual search (extra)         bash scripts/demos/02_visual_search.sh"):
+        print(f"  {line}")
+    print()
     print(f"Open: {link}")
     if process is not None:
         print(f"(Studio started on port {session.port}; stop it with "

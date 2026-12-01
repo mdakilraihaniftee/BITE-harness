@@ -18,21 +18,9 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from run_with_live_studio import ensure_studio  # noqa: E402
+from run_with_live_studio import ensure_studio, load_project_env  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def _load_project_env() -> None:
-    """Read .env as data (as scripts/env.sh does) for variables not already set."""
-    env_file = ROOT / ".env"
-    if not env_file.is_file():
-        return
-    from dotenv import dotenv_values
-
-    for name, value in dotenv_values(env_file).items():
-        if value is not None and name not in os.environ:
-            os.environ[name] = value
 
 
 def _preflight(session, suite: Path) -> str | None:
@@ -89,7 +77,7 @@ def main():
     suite = ROOT / "outputs" / "parsec_vl" / "benchmarks" / args.suite_id
     if not (suite / "manifest.json").is_file():
         parser.error(f"Suite {args.suite_id} has not been frozen")
-    _load_project_env()
+    load_project_env(ROOT)
     if not os.environ.get("LMUData"):
         parser.error("LMUData is not set; run `source scripts/env.sh` or add it to .env")
     jobs = max(1, args.jobs if args.max_runs is None else 1)

@@ -1154,8 +1154,9 @@ async function renderEvidence(selection) {
   // Load every asset before touching the DOM so a slow response for an
   // earlier selection can never replace the current one.
   let sourceUrl = null; let derivedUrl = null; let derivedError = false;
-  if (sourceId) { try { sourceUrl = await artifactUrl(sourceId); } catch { sourceUrl = null; } }
-  if (ref) { try { derivedUrl = await artifactUrl(ref); } catch { derivedError = true; } }
+  const evidenceRun = state.runId;
+  if (sourceId) { try { sourceUrl = await artifactUrl(sourceId, evidenceRun); } catch { sourceUrl = null; } }
+  if (ref) { try { derivedUrl = await artifactUrl(ref, evidenceRun); } catch { derivedError = true; } }
   if (token !== state.evidenceToken) return;
 
   const stage = $("#image-stage"); const derived = $("#derived-stage"); const facts = $("#evidence-facts");
@@ -1277,9 +1278,11 @@ function mapBox(box, width, height, coordinateSystem, metadata) {
   return x2 > x1 && y2 > y1 ? [x1, y1, x2, y2] : null;
 }
 
-async function artifactUrl(artifactId) {
+async function artifactUrl(artifactId, forRun = state.runId) {
+  // Artifact IDs belong to the run they were read from: never request them under a newer run.
+  if (forRun !== state.runId) throw new Error("Run changed before loading artifact");
   if (state.artifactUrls.has(artifactId)) return state.artifactUrls.get(artifactId);
-  const runId = state.runId;
+  const runId = forRun;
   const response = await api(`/api/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifactId)}`);
   const url = URL.createObjectURL(await response.blob());
   if (runId !== state.runId) { URL.revokeObjectURL(url); throw new Error("Run changed while loading artifact"); }
@@ -1540,7 +1543,8 @@ async function renderToolAction(inv, selection) {
   // Load every image before touching the DOM (a late response must not replace a newer selection).
   const wanted = [input, ...outputs, root].filter((n) => n?.artifactId).map((n) => n.artifactId);
   const urls = new Map();
-  for (const id of new Set(wanted)) { try { urls.set(id, await artifactUrl(id)); } catch { /* shown as unavailable */ } }
+  const wantedRun = state.runId;
+  for (const id of new Set(wanted)) { try { urls.set(id, await artifactUrl(id, wantedRun)); } catch { /* shown as unavailable */ } }
   if (token !== state.evidenceToken) return;
 
   const isZoom = /zoom|crop/i.test(inv.tool || ""); const det = inv.detections;
@@ -1702,8 +1706,10 @@ function visualThumbs(step) {
 }
 
 async function hydrateThumbs(host) {
+  const thumbRun = state.runId;
   for (const img of host.querySelectorAll("img[data-thumb]")) {
-    try { const url = await artifactUrl(img.dataset.thumb); if (img.isConnected) img.src = url; } catch { /* unavailable */ }
+    if (thumbRun !== state.runId) return;
+    try { const url = await artifactUrl(img.dataset.thumb, thumbRun); if (img.isConnected) img.src = url; } catch { /* unavailable */ }
   }
 }
 
@@ -2240,7 +2246,7 @@ async function bootstrapFragment() {
   state.pendingRun = params.get("run");
   state.pendingEvent = params.get("event");
   // Advisor-demonstration view parameters (no credentials) survive the address-bar cleanup.
-  const demoView = Object.fromEntries(["demo", "kind", "compare", "method", "section"].filter((k) => params.get(k)).map((k) => [k, params.get(k)]));
+  const demoView = Object.fromEntries(["demo", "kind", "compare", "method", "section", "view", "play", "tab"].filter((k) => params.get(k)).map((k) => [k, params.get(k)]));
   state.pendingDemo = Object.keys(demoView).length ? demoView : null;
   // Remove credentials from the address bar and history immediately; keep only the run and view.
   const kept = new URLSearchParams({...(state.pendingRun ? {run: state.pendingRun} : {}), ...demoView});
@@ -2373,7 +2379,7 @@ bootstrapFragment();
 window.addEventListener("hashchange", () => {
   const params = new URLSearchParams(location.hash.slice(1));
   if (params.has("ticket") || params.has("token") || (params.get("run") && params.get("run") !== state.runId)) bootstrapFragment();
-  else if (params.get("demo") || params.get("section")) window.StudioDemos.apply(Object.fromEntries(params));
+  else if (params.get("demo") || params.get("section") || params.get("view")) window.StudioDemos.apply(Object.fromEntries(params));
 });
 // New runs appear in the run menu on their own while this page is open and signed in.
 window.setInterval(() => {

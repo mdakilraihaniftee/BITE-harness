@@ -49,14 +49,14 @@ The shell launchers select the repository's `.venv/bin/python` themselves.
 
 ## Advisor demonstrations
 
-Five curated investigations (visual dependency graph, visual search, multi-image
-spatial reasoning, planning and speculation, multi-agent investigation), with
-methodology comparisons, a Monte Carlo scaling view and a performance summary,
-replay from recordings without a GPU:
+Five curated demonstrations open in a simplified **Advisor View** (framework, execution
+timelines on a shared scale, measured comparison, findings, final answer). The full
+Studio stays one click away as the **Technical View**. They replay from recordings
+without a GPU:
 
 ```bash
 bash scripts/advisor_demo.sh --presentation
-bash scripts/demos/01_visual_dependency.sh   # … 05_multi_agent.sh
+bash scripts/demos/01_visual_dependency.sh   # also 04_planning_speculation, monte_carlo, 03_spatial_reasoning, 05_multi_agent
 ```
 
 See [ADVISOR_DEMONSTRATION.md](docs/ADVISOR_DEMONSTRATION.md) for commands, live mode,

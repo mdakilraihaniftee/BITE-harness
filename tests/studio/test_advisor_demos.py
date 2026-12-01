@@ -110,6 +110,102 @@ def test_run_timeline_uses_scheduler_records_and_markers(tmp_path):
     assert timeline["model_requests"] == 1 and timeline["final_answer"] == "EXIT 42"
 
 
+def test_run_timeline_describes_steps_dependencies_and_wasted_speculation(tmp_path):
+    """Advisor View data: literal tool summaries, plan edges, recorded capacity and honest cancellation."""
+    run = tmp_path / "spec_run"
+    run.mkdir()
+    ts = lambda ms: f"2026-12-01T00:00:00.{ms:03d}+00:00"  # noqa: E731
+    events = [
+        {"event_type": "RUN_STARTED", "timestamp": ts(0), "agent_id": "orchestrator"},
+        {"event_type": "TASK_RECEIVED", "timestamp": ts(1), "agent_id": "orchestrator", "artifact_refs": ["artifact_in"]},
+        {"event_type": "SCHEDULER_CONFIGURED", "timestamp": ts(2), "agent_id": "orchestrator",
+         "payload": {"capacities": {"service:127.0.0.1:8086": 1}}},
+        {"event_type": "PLAN_CANDIDATES_GENERATED", "timestamp": ts(3), "agent_id": "worker_01", "payload": {"plan": {"branches": [
+            {"name": "primary", "goal": "ocr_full", "actions": [{"id": "ocr_full", "tool": "OCR_Tool", "depends_on": []}]},
+            {"name": "alt1", "goal": "ocr_crop", "actions": [{"id": "g", "tool": "Visual_Grounding_Tool", "depends_on": []},
+                                                            {"id": "z", "tool": "Zoom_In_Tool", "depends_on": ["g"]}]}]}}},
+        {"event_type": "TOOL_CALL_REQUESTED", "timestamp": ts(4), "agent_id": "worker_01", "tool_name": "OCR_Tool",
+         "payload": {"invocation_id": "r.worker_01.plan1.primary.ocr_full", "arguments": {"image_id": "input_image_1"}}},
+        {"event_type": "TOOL_CALL_COMPLETED", "timestamp": ts(300), "agent_id": "worker_01", "tool_name": "OCR_Tool", "artifact_refs": [],
+         "payload": {"invocation_id": "r.worker_01.plan1.primary.ocr_full", "result": {"text": "EXIT 42"}}},
+        {"event_type": "SCHEDULER_TASK_FINISHED", "timestamp": ts(300), "agent_id": "worker_01", "payload": {
+            "task_id": "worker_01.primary.ocr_full.t00001", "operation": "OCR_Tool", "start_wall": ts(10), "start_time": 1.0,
+            "finish_time": 1.29, "enqueue_time": 1.0, "agent_id": "worker_01", "resource_pool": "service:127.0.0.1:8085", "metadata": {}}},
+        {"event_type": "SPECULATIVE_TASK_CANCEL_REQUESTED", "timestamp": ts(310), "agent_id": "worker_01",
+         "payload": {"task_id": "worker_01.alt1.g.t00002", "backend_cancelled": False}},
+        {"event_type": "PLAN_EXECUTION_COMPLETED", "timestamp": ts(320), "agent_id": "worker_01", "payload": {"winning_branch": "primary"}},
+        {"event_type": "SCHEDULER_TASK_FINISHED", "timestamp": ts(500), "agent_id": "worker_01", "payload": {
+            "task_id": "worker_01.alt1.g.t00002", "operation": "Visual_Grounding_Tool", "start_wall": ts(12), "start_time": 1.0,
+            "finish_time": 1.45, "enqueue_time": 0.9, "agent_id": "worker_01", "resource_pool": "service:127.0.0.1:8086",
+            "metadata": {"speculative": True}}},
+        {"event_type": "FINAL_ANSWER_RECORDED", "timestamp": ts(400), "agent_id": "coordinator", "payload": {"final_answer": "EXIT 42"}},
+    ]
+    (run / "events.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n")
+    (run / "artifacts.json").write_text(json.dumps({"artifacts": {"artifact_in": {"mime_type": "image/png", "width": 64}}}))
+    (run / "inputs").mkdir()
+    (run / "inputs" / "original_task.json").write_text(json.dumps({"task": "\nWhat does the sign say?\n"}))
+    timeline = run_timeline(run)
+    ocr, grounding = timeline["tools"]
+    assert ocr["label"] == "OCR · full image" and ocr["summary"] == "read “EXIT 42”" and ocr["branch"] == "primary"
+    assert grounding["speculative"] and grounding["branch"] == "alt1" and grounding["action"] == "g"
+    assert grounding["summary"] == "result not used (speculative work was not needed)"
+    assert abs(grounding["queue_wait"] - 0.1) < 1e-6
+    assert timeline["dependencies"] == [{"from": "g", "to": "z", "branch": "alt1"}]
+    assert {b["name"]: b.get("outcome") for b in timeline["branches"]} == {"primary": "winning", "alt1": None}
+    assert timeline["capacities"] == {"service:127.0.0.1:8086": 1}
+    assert timeline["inputs"] == ["artifact_in"] and timeline["question"] == "What does the sign say?"
+    cancel = next(m for m in timeline["markers"] if m["kind"] == "SPECULATIVE_TASK_CANCEL_REQUESTED")
+    assert cancel["action"] == "g" and cancel["backend_cancelled"] is False
+    texts = [s["text"] for s in timeline["steps"]]
+    assert any("already running, so it finished, was charged and its result discarded" in t for t in texts)
+    assert any(t.startswith("Coordinator recorded the final answer “EXIT 42”") for t in texts)
+    assert timeline["steps"] == sorted(timeline["steps"], key=lambda s: s["at"])
+
+
+def test_run_timeline_flow_drives_the_animated_framework(tmp_path):
+    """Flow events: model calls, messages, plan-internal requests, commit-time observations and tool boxes."""
+    run = tmp_path / "flow_run"
+    run.mkdir()
+    ts = lambda ms: f"2026-12-01T00:00:00.{ms:03d}+00:00"  # noqa: E731
+    plan_inv = "flow_run.worker_01.plan0001.primary.g"
+    events = [
+        {"event_type": "RUN_STARTED", "timestamp": ts(0), "agent_id": "orchestrator", "event_id": "e0"},
+        {"event_type": "TASK_RECEIVED", "timestamp": ts(1), "agent_id": "orchestrator", "event_id": "e1", "artifact_refs": ["artifact_in"]},
+        {"event_type": "MESSAGE_SENT", "timestamp": ts(2), "agent_id": "coordinator", "event_id": "e2",
+         "payload": {"message_id": "m1", "recipient_id": "worker_01", "message_type": "TASK_ASSIGNMENT"}},
+        {"event_type": "MODEL_REQUEST_STARTED", "timestamp": ts(3), "agent_id": "worker_01", "event_id": "e3", "payload": {"request_id": "r1"}},
+        {"event_type": "MODEL_RESPONSE_RECEIVED", "timestamp": ts(5), "agent_id": "worker_01", "event_id": "e4", "payload": {"request_id": "r1"}},
+        {"event_type": "TOOL_CALL_REQUESTED", "timestamp": ts(6), "agent_id": "worker_01", "event_id": "e5", "tool_name": "Execute_Action_Plan",
+         "payload": {"invocation_id": "inv_plan", "arguments": {"actions": [{"id": "g"}]}}},
+        {"event_type": "SCHEDULER_TASK_FINISHED", "timestamp": ts(40), "agent_id": "worker_01", "event_id": "e6", "payload": {
+            "task_id": "worker_01.primary.g.t00001", "operation": "Visual_Grounding_Tool", "start_wall": ts(10), "start_time": 1.0,
+            "finish_time": 1.02, "enqueue_time": 1.0, "agent_id": "worker_01", "metadata": {}}},
+        # The plan action's public request and observation are published at commit time, after it physically ran.
+        {"event_type": "TOOL_CALL_REQUESTED", "timestamp": ts(50), "agent_id": "worker_01", "event_id": "e7", "tool_name": "Visual_Grounding_Tool",
+         "payload": {"invocation_id": plan_inv, "arguments": {"query": "sign", "image_id": "input_image_1"}}},
+        {"event_type": "TOOL_CALL_COMPLETED", "timestamp": ts(51), "agent_id": "worker_01", "event_id": "e8", "tool_name": "Visual_Grounding_Tool",
+         "payload": {"invocation_id": plan_inv, "result": {"prompt": "sign", "pred_boxes": [[1, 2, 30, 40]], "orig_img_w": 64, "orig_img_h": 48}}},
+        {"event_type": "MESSAGE_SENT", "timestamp": ts(60), "agent_id": "worker_01", "event_id": "e9",
+         "payload": {"message_id": "m2", "recipient_id": "coordinator", "message_type": "CANDIDATE_ANSWER"}},
+        {"event_type": "FINAL_ANSWER_RECORDED", "timestamp": ts(70), "agent_id": "coordinator", "event_id": "e10", "payload": {"final_answer": "EXIT 42"}},
+    ]
+    (run / "events.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n")
+    (run / "artifacts.json").write_text(json.dumps({"artifacts": {"artifact_in": {"mime_type": "image/png", "width": 64}}}))
+    timeline = run_timeline(run)
+    flow = {f["event"] + ":" + str(f.get("tool") or f.get("to") or ""): f for f in timeline["flow"]}
+    assert flow["MESSAGE_SENT:worker_01"]["type"] == "message" and flow["MESSAGE_SENT:worker_01"]["kind"] == "assignment"
+    assert flow["MESSAGE_SENT:coordinator"]["kind"] == "report"
+    assert [f["type"] for f in timeline["flow"] if f["event"].startswith("MODEL_")] == ["model_start", "model_end"]
+    assert flow["TOOL_CALL_REQUESTED:Execute_Action_Plan"]["type"] == "plan_request"
+    assert flow["TOOL_CALL_REQUESTED:Visual_Grounding_Tool"]["plan_action"] is True
+    observation = flow["TOOL_CALL_COMPLETED:Visual_Grounding_Tool"]
+    assert observation["type"] == "observation" and observation["summary"] == "located 1 region(s) for “sign”"
+    (tool,) = timeline["tools"]
+    assert tool["start"] < tool["observed_at"] and abs(tool["observed_at"] - 0.051) < 1e-6   # physical run precedes the public commit
+    assert tool["boxes"] == [[1.0, 2.0, 30.0, 40.0]] and tool["image_size"] == [64, 48] and tool["input_index"] == 1
+    assert flow["FINAL_ANSWER_RECORDED:"]["type"] == "final" and flow["FINAL_ANSWER_RECORDED:"]["text"] == "EXIT 42"
+
+
 def test_demo_endpoints_authenticate_and_hide_outcomes_from_viewers(tmp_path):
     runs = _demo_dir(tmp_path)
     client = TestClient(create_app(runs, viewer_token="viewer", evaluator_token="evaluator"))

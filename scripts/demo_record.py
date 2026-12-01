@@ -153,8 +153,12 @@ def evaluate() -> None:
         print(f"{run.name}: {result['status']} {result.get('per_row')}", flush=True)
 
 
-def speculation_live(method: str, run_id: str) -> None:
-    """One live FIXTURE run of the Demo 4 adoption scenario (no model or GPU services)."""
+def speculation_live(method: str, run_id: str, pace: float | None = None) -> None:
+    """One live FIXTURE run of the Demo 4 adoption scenario (no model or GPU services).
+
+    ``pace`` (seconds) slows the scripted model and tools so a live view can be watched
+    mid-flight; it is a viewing aid, recorded in the run ID, and never used for measurements.
+    """
     from openvlharness.parsec_vl.controller import FURTHER_PLANNING, OPTIMIZED_PLANNING
     from openvlharness.parsec_vl.fixture import run_plan_fixture
 
@@ -165,8 +169,9 @@ def speculation_live(method: str, run_id: str) -> None:
     profiles = {"baseline": {}, "optimized": OPTIMIZED_PLANNING, "further": FURTHER_PLANNING}
     extra = ({"planning_config": {**reset, **profiles[profile]}, "duration_feedback": profile != "baseline"}
              if profile else {})
-    _, _, result, _ = run_plan_fixture(RUNS, policy=scheduler, workers=1, plan="fallback", readable=False, tool_delay=0.3,
-                                       original_ocr_delay=0.6, rollouts=4000, planning_processes=2, run_id=run_id, **extra)
+    delays = {"tool_delay": pace, "original_ocr_delay": 2 * pace, "model_delay": pace} if pace else {"tool_delay": 0.3, "original_ocr_delay": 0.6}
+    _, _, result, _ = run_plan_fixture(RUNS, policy=scheduler, workers=1, plan="fallback", readable=False,
+                                       rollouts=4000, planning_processes=2, run_id=run_id, **delays, **extra)
     print(f"{run_id}: {result['prediction']} {result['extra_records']['status']}", flush=True)
 
 
@@ -185,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{argv[2]}: {result['prediction']} {result['extra_records']['status']} {wall:.2f}s", flush=True)
         return 0
     if argv[:1] == ["--speculation-live"]:
-        speculation_live(argv[1], argv[2])
+        speculation_live(argv[1], argv[2], float(argv[3]) if len(argv) > 3 else None)
         return 0
     if argv[:1] == ["--fixed"]:
         record_fixed(int(argv[1]) if len(argv) > 1 else 5)
