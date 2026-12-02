@@ -31,12 +31,12 @@ def min_cost(instance, world):
     """Clairvoyant minimum global cost to satisfy one world (smallest budget with single-world viability)."""
     from dataclasses import replace
 
-    from .recovery import Exact
+    from .recovery import per_world_affordable
 
     total = sum(op.cost for op in instance.ops)
     for budget in range(total + 1):
         trial = replace(instance, budget=budget, actor_budgets=(10**6,) * len(instance.actor_budgets))
-        status, _ = Exact(trial, max_states=100_000, timeout=3).solve(support=(world,))
+        status, _ = per_world_affordable(trial, support=(world,), max_states=100_000, timeout=3)
         if status == "FEASIBLE":
             return budget
         if status == "LIMIT":

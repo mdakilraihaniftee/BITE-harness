@@ -12,6 +12,8 @@
   python scripts/parsec.py outcome-model           # empirical outcome model from recorded runs
   python scripts/parsec.py demo                    # one-command course demonstration (no model)
   python scripts/parsec.py figures                 # course figures from recorded results
+  python scripts/parsec.py benchmarks ...          # downstream benchmark catalog, suites, runs, evaluation
+  python scripts/parsec.py research ...            # ICAPS conditional-scheduling experiments
 
 Outputs (raw JSON plus a Markdown summary) go to outputs/parsec_vl/<command>/.
 """
@@ -544,39 +546,31 @@ def cmd_performance(args) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    from parsec_datasets import add_commands
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from parsec_datasets import add_commands, passthrough
 
+    command = sys.argv[1:] if argv is None else list(argv)
+    forwarded = passthrough(command)
+    if forwarded is not None:
+        return forwarded
     add_commands(sub)
-    command = sys.argv[1:] if argv is None else argv
     sub.add_parser("research", help="Exact conditional-scheduling references and ICAPS experiments")
-    if command[:2] == ["research", "headroom"]:
-        from openvlharness.parsec_vl.research.headroom_study import main as headroom_main
-
-        return headroom_main(command[2:])
-    if command[:2] == ["research", "recovery"]:
-        from openvlharness.parsec_vl.research.recovery_study import main as recovery_main
-
-        return recovery_main(command[2:])
-    if command[:2] == ["research", "publication"]:
-        from openvlharness.parsec_vl.research.publication_study import main as publication_main
-
-        return publication_main(command[2:])
-    if command[:2] == ["research", "final"]:
-        from openvlharness.parsec_vl.research.final_study import main as final_main
-
-        return final_main(command[2:])
-    if command[:2] == ["research", "continuation"]:
-        from openvlharness.parsec_vl.research.continuation import main as continuation_main
-
-        return continuation_main(command[2:])
+    research = {
+        "closure": "gated_tail_cli",
+        "closure-budgeted": "gated_tail_budgeted_cli",
+        "closeout": "icaps_closeout_cli",
+        "headroom": "openvlharness.parsec_vl.research.headroom_study",
+        "recovery": "openvlharness.parsec_vl.research.recovery_study",
+        "publication": "openvlharness.parsec_vl.research.publication_study",
+        "final": "openvlharness.parsec_vl.research.final_study",
+        "continuation": "openvlharness.parsec_vl.research.continuation",
+    }
     if command[:1] == ["research"]:
-        from openvlharness.parsec_vl.research.experiments import main as research_main
+        import importlib
 
-        return research_main(command[1:])
-    if command[:2] == ["datasets", "run"]:
-        from run_studio_dataset_task import main as run_dataset_task
-
-        return run_dataset_task(command[2:])
+        if len(command) > 1 and command[1] in research:
+            return importlib.import_module(research[command[1]]).main(command[2:])
+        return importlib.import_module("openvlharness.parsec_vl.research.experiments").main(command[1:])
     p = sub.add_parser("profile", help="profile recorded runs from their event logs")
     p.add_argument("runs", nargs="*", help="run directories (default: every run in --runs-dir)")
     p.add_argument("--runs-dir", default="outputs/multi_agent")

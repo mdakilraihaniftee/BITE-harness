@@ -47,6 +47,29 @@ python scripts/parsec.py demo --studio
 For an already prepared checkout, skip installation and run the demo directly.
 The shell launchers select the repository's `.venv/bin/python` themselves.
 
+## Advisor demonstrations
+
+Five curated demonstrations open in a simplified **Advisor View** (framework, execution
+timelines on a shared scale, measured comparison, findings, final answer). The full
+Studio stays one click away as the **Technical View**. They replay from recordings
+without a GPU:
+
+```bash
+bash scripts/advisor_demo.sh --presentation
+bash scripts/demos/01_visual_dependency.sh   # also 04_planning_speculation, monte_carlo, 03_spatial_reasoning, 05_multi_agent
+```
+
+To run an example **live** instead (nothing pre-recorded), compare any methodology with the
+original runtime (Raw, OFF) on a dataset row of your choice. Both runs execute now, one after
+the other, with the same inputs and number of workers:
+
+```bash
+bash scripts/demos/live_compare.sh --dataset CountQA --example 315 --method e5-further --workers 2
+```
+
+See [ADVISOR_DEMONSTRATION.md](docs/ADVISOR_DEMONSTRATION.md) for commands, live mode,
+talking points and limitations.
+
 ## Real inference with a live visualization
 
 Real inference requires prepared data, cached checkpoints, NVIDIA GPU access and
@@ -183,6 +206,30 @@ ignored `outputs/inference_matrix/` directory; `matrix_status.tsv` records exit
 codes and elapsed time. `--studio` opens the first live run; use Studio's run menu
 to select the other variants. Use `--scheduler e5` to choose another fixed policy.
 
+### Downstream benchmarks (all OpenVLHarness task domains)
+
+PARSEC-VL runs every benchmark of OpenVLHarness Table 1 (grounded perception,
+visual search and deep research, general VQA and hallucination, spatial
+reasoning), the appendix search and grounding benchmarks, and the official
+subset aliases through the same multi-agent runtime and the official
+evaluators. [docs/BENCHMARKS.md](docs/BENCHMARKS.md) documents the catalog,
+data sources, evaluation rules, recorded results, and known blockers.
+
+```bash
+python scripts/parsec.py benchmarks list --tier TABLE1        # catalog (no downloads)
+python scripts/parsec.py benchmarks prepare --suite all --download   # pinned official release
+python scripts/parsec.py benchmarks inspect --dataset MMSIBench_wo_circular --row 222
+python scripts/parsec.py benchmarks select --suite all --suite-id bm654   # freeze >=5 examples each
+python scripts/parsec.py benchmarks run --suite-id bm654        # resumable batch
+python scripts/parsec.py benchmarks evaluate --suite-id bm654 --publish-studio
+python scripts/parsec.py benchmarks report --suite-id bm654
+python scripts/studio_ctl.py --runs-dir outputs/parsec_vl/benchmarks/bm654/runs ensure --open   # Studio
+```
+
+The Studio's **Benchmark explorer** lists every benchmark by domain with its
+prepared examples, recorded runs, and a launch command for any selected
+example and configuration.
+
 ## Visualization
 
 The launchers print an authenticated visualization link and open the selected
@@ -219,8 +266,9 @@ expandable planning and speculation decisions to these views. Set
 `STUDIO_EXPERIMENTS_DIR` to a completed performance experiment directory to show
 its comparisons. The timeline highlights tool paths using declared dependencies.
 
-## Downstream benchmarks
+## Single-dataset commands
 
+The `datasets` commands are aliases of `benchmarks` for working with one split at a time.
 PARSEC-VL uses the registered OpenVLHarness loaders for counting, grounding,
 visual search, VQA, and spatial reasoning. Commands below use the repository
 virtual environment with the evaluation dependencies installed.
@@ -246,8 +294,9 @@ After a run completes, use `datasets evaluate --dataset DATASET --run RUN_PATH
 an authorized judge. Evaluator files can contain labels and belong outside the
 Studio run directory. The Studio reference view requires an evaluator login.
 
-See the [downstream coverage and validation report](docs/DOWNSTREAM_TASKS.md)
-for measured results, available data, browser checks, and source restrictions.
+Measured multi-benchmark results (suite `bm654`: 33 benchmarks, 182 real investigations),
+blockers and verification are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+[docs/DOWNSTREAM_TASKS.md](docs/DOWNSTREAM_TASKS.md) records the earlier fixture-level pass.
 
 ## Verification and experiments
 

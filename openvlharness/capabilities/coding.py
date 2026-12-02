@@ -131,6 +131,9 @@ class Capability(BaseCapability):
     schema = PUBLIC_SCHEMA
     # translate_args and execute read the bindings published by earlier calls.
     parallel_safe = False
+    # Code generation is one model request made by the tool router for this agent;
+    # MainAgent charges it to the actor's model-request budget before dispatch.
+    nested_model_requests = 1
     process_output = staticmethod(process_tool_output)
 
     def translate_args(self, args, memory):

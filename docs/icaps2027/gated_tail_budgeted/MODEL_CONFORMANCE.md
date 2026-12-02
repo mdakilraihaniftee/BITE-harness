@@ -1,0 +1,5 @@
+# Model conformance
+
+The model inherits explicit positive support, deterministic positive durations, one obligatory fixed-time physical reveal, successful fixed obligations, closed physical dependencies, authorized early starts, and one irreversible charge per identity. Private and adopted dependencies are distinct. In the adopted model a consumer of a gated artifact waits for its physical reveal. Physical evidence remains mandatory under perfect information. Work starting exactly at the reveal is post-reveal.
+
+The global charge and actor coordinates are additive. The supported actor representation charges each operation's owning actor by the same rational amount charged globally. The implementation additionally supports arbitrary coordinate vectors through structural data, with independent physical vector verification. The independent dynamic reference constructs the physical actor table, then enforces the original additive vector directly. Runnable historical and production schedulers retain their current semantics. All service execution remains outside this study.

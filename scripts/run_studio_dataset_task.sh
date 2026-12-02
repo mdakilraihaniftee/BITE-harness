@@ -35,6 +35,8 @@ options=(
 )
 if [[ -n "${STUDIO_TOOL_SCHEDULER:-}" ]]; then options+=(--tool-scheduler "$STUDIO_TOOL_SCHEDULER"); fi
 if [[ -n "${STUDIO_PERFORMANCE_PROFILE:-}" ]]; then options+=(--performance-profile "$STUDIO_PERFORMANCE_PROFILE"); fi
+# scripts/env.sh re-exports AGENT_CONFIG from .env, so a per-run tool profile uses its own variable.
+if [[ -n "${STUDIO_AGENT_CONFIG:-}" ]]; then options+=(--agent-config "$STUDIO_AGENT_CONFIG"); fi
 for arg in "$@"; do
     case "$arg" in
         --inspect-only|--help|-h) exec python scripts/run_studio_dataset_task.py "${options[@]}" "$@" ;;

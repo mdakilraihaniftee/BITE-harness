@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -65,6 +66,10 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--global-tool-calls", type=int, help="Cap physical tool calls across all actors")
     result.add_argument("--global-model-requests", type=int, help="Cap model requests across all actors")
     result.add_argument(
+        "--expect-prompt-sha256",
+        help="Refuse to run unless the rebuilt public prompt matches this frozen identity.",
+    )
+    result.add_argument(
         "--inspect-only",
         action="store_true",
         help="Resolve and print the label-sealed dataset input without inference.",
@@ -92,6 +97,9 @@ def main(argv: list[str] | None = None, *, factory: Any = None, dataset_loader: 
             dataset, args.dataset, args.row, seal=True,
             embedded_dir=None if args.inspect_only else image_cache,
         )
+        if args.expect_prompt_sha256 and metadata["prompt_sha256"] != args.expect_prompt_sha256:
+            raise ValueError("The rebuilt prompt does not match the frozen example identity "
+                             "(dataset revision or row changed); refusing to run")
         if not args.inspect_only:
             materialize_remote_images(prompt, metadata, image_cache)
     except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -101,6 +109,11 @@ def main(argv: list[str] | None = None, *, factory: Any = None, dataset_loader: 
         dataset = None
 
     metadata["evidence_category"] = evidence_category
+    # Generated code may run only inside the bubblewrap sandbox (no dataset, label,
+    # repository or network access). Without bubblewrap the coding tool is removed.
+    sandbox_mode = os.environ.get("OPENVLHARNESS_PYTHON_SANDBOX") or "required"
+    sandboxed = shutil.which("bwrap") is not None and sandbox_mode in {"bwrap", "required"}
+    metadata["coding_capability"] = "sandboxed_bubblewrap" if sandboxed else "excluded_no_sandbox"
     task = metadata["question"]
     run_id = args.run_id or (
         f"{args.dataset.lower()}_row_{args.row:04d}_"
@@ -109,8 +122,12 @@ def main(argv: list[str] | None = None, *, factory: Any = None, dataset_loader: 
     print(f"Dataset: {args.dataset}", flush=True)
     print(f"Row position: {args.row}", flush=True)
     print(f"Dataset index: {metadata['dataset_index']}", flush=True)
-    for image in (item["value"] for item in prompt if item["type"] == "image"):
-        print(f"Image: {image if not image.startswith(('http://', 'https://', 'data:')) else '<remote or embedded>'}", flush=True)
+    for number, image in enumerate((item["value"] for item in prompt if item["type"] == "image"), start=1):
+        shown = image if not image.startswith(("http://", "https://", "data:")) else "<remote or embedded>"
+        print(f"Image {number}: {shown}", flush=True)
+    print(f"Task type: {metadata['task_type']} ({metadata['answer_format']}); interleaving: "
+          f"{' '.join(metadata['interleaving'])}", flush=True)
+    print(f"Prompt identity: {metadata['prompt_sha256']}", flush=True)
     print(f"Question: {task}", flush=True)
     print("Ground truth: sealed and not passed to the runtime", flush=True)
     print(f"Run ID: {run_id}", flush=True)
@@ -132,7 +149,7 @@ def main(argv: list[str] | None = None, *, factory: Any = None, dataset_loader: 
 
     orchestrator = MultiAgentOrchestrator(
         config,
-        factory=factory or AgentFactory(exclude_local_coding=True),
+        factory=factory or AgentFactory(exclude_local_coding=not sandboxed),
         run_id=run_id,
         output_directory=args.output_dir,
     )
@@ -151,7 +168,16 @@ def main(argv: list[str] | None = None, *, factory: Any = None, dataset_loader: 
         f"{'on' if effective['coordinator_estimate_updates']['enabled'] else 'off'}",
         flush=True,
     )
-    result = orchestrator.run(task, prompt, public_task=metadata)
+    # Scope the sandbox requirement to this investigation (callers may run main() in-process).
+    previous = os.environ.get("OPENVLHARNESS_PYTHON_SANDBOX")
+    os.environ["OPENVLHARNESS_PYTHON_SANDBOX"] = sandbox_mode
+    try:
+        result = orchestrator.run(task, prompt, public_task=metadata)
+    finally:
+        if previous is None:
+            os.environ.pop("OPENVLHARNESS_PYTHON_SANDBOX", None)
+        else:
+            os.environ["OPENVLHARNESS_PYTHON_SANDBOX"] = previous
 
     print(f"Final answer: {result.get('prediction')}")
     print(f"Status: {result['extra_records']['status']}")

@@ -1,0 +1,867 @@
+{
+  "publication_critical": {
+    "blocked": 0,
+    "failed": 0,
+    "negative": 1,
+    "passed": 40,
+    "total": 41
+  },
+  "requirements": [
+    {
+      "acceptance_criterion": "Include all three affected adopted exact values",
+      "actual_evidence": [
+        "historical_reanalysis/correction_heldout.json"
+      ],
+      "artifact_identity": {
+        "historical_reanalysis/correction_heldout.json": "e26bc2fed7bd490238858c662dcfbd1af7a555a594b02db6ff73bf1aaf32523c"
+      },
+      "command": "scripts/parsec.py research closeout aggregation",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_headroom_analysis.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E1.1",
+      "result": "Three upper values corrected",
+      "source_requirement": "\u00a725\u201327"
+    },
+    {
+      "acceptance_criterion": "Matched exact endpoints agree and incompatible or incomplete candidates are excluded",
+      "actual_evidence": [
+        "logs/closeout-smoke.log"
+      ],
+      "artifact_identity": {
+        "logs/closeout-smoke.log": "a4e257e4edccd2835ff3b8edcc07ea621864bfdffbd04d8745ff8e860bc51b4d"
+      },
+      "command": "scripts/parsec.py research closeout smoke",
+      "final_status": "PASS",
+      "implementation_path": "tests/parsec_vl/test_closeout.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E1.2",
+      "result": "Exact portfolio regression",
+      "source_requirement": "\u00a727"
+    },
+    {
+      "acceptance_criterion": "Historical classes and all size/template rows regenerated",
+      "actual_evidence": [
+        "study_summary.json"
+      ],
+      "artifact_identity": {
+        "study_summary.json": "eb50b115615886fce709842874537f1e4f693ea9c5efcf096a37f3ee45e085ea"
+      },
+      "command": "scripts/parsec.py research closeout exhibits",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_exhibits.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E1.3",
+      "result": "240 primary rows and 60 template signatures across populations",
+      "source_requirement": "\u00a727"
+    },
+    {
+      "acceptance_criterion": "Independently replay all 60 feasible upper policies over full support",
+      "actual_evidence": [
+        "independent-audit.json"
+      ],
+      "artifact_identity": {
+        "independent-audit.json": "655dffc0366864780d3d1a63d07e02546df5d4cf35556526aba67da3c682b7b5"
+      },
+      "command": "scripts/parsec.py research closeout audit",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_audit.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E2.1",
+      "result": "60 replayed",
+      "source_requirement": "\u00a729 A"
+    },
+    {
+      "acceptance_criterion": "Recompute exact rational expectation and independent analytical bounds",
+      "actual_evidence": [
+        "independent-audit.json"
+      ],
+      "artifact_identity": {
+        "independent-audit.json": "655dffc0366864780d3d1a63d07e02546df5d4cf35556526aba67da3c682b7b5"
+      },
+      "command": "scripts/parsec.py research closeout audit",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_audit.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E2.2",
+      "result": "Endpoint and bound recomputation passed",
+      "source_requirement": "\u00a729 B\u2013D"
+    },
+    {
+      "acceptance_criterion": "Classify exact and near certificates at declared tolerances",
+      "actual_evidence": [
+        "tables/instance_certificates.csv"
+      ],
+      "artifact_identity": {
+        "tables/instance_certificates.csv": "9924b911afd88640a61828518335e3db40cf0c7fcf8a2c35c0a543a367e1efa8"
+      },
+      "command": "scripts/parsec.py research closeout exhibits",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_exhibits.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E2.3",
+      "result": "34 exact and 19 additional near",
+      "source_requirement": "\u00a729 E and \u00a730"
+    },
+    {
+      "acceptance_criterion": "Recover limited larger replays without changing the contract",
+      "actual_evidence": [
+        "near_certificate_supplement/results.json"
+      ],
+      "artifact_identity": {
+        "near_certificate_supplement/results.json": "8afe405b5f4a6d6fda99122709f9149474d9f82f8278d712dd62e88ae86d3aa7"
+      },
+      "command": "scripts/parsec.py research closeout certificates",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_certificates.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E2.4",
+      "result": "Two near certificates recovered separately",
+      "source_requirement": "\u00a730"
+    },
+    {
+      "acceptance_criterion": "Separate PI-only and NA lower classes and independently recompute prices",
+      "actual_evidence": [
+        "independent-audit.json"
+      ],
+      "artifact_identity": {
+        "independent-audit.json": "655dffc0366864780d3d1a63d07e02546df5d4cf35556526aba67da3c682b7b5"
+      },
+      "command": "scripts/parsec.py research closeout audit",
+      "final_status": "PASS",
+      "implementation_path": "openvlharness/parsec_vl/research/closeout.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E3.1",
+      "result": "All 300 intervals checked",
+      "source_requirement": "\u00a732\u201335"
+    },
+    {
+      "acceptance_criterion": "Report primary exact and bounded coverage",
+      "actual_evidence": [
+        "study_summary.json"
+      ],
+      "artifact_identity": {
+        "study_summary.json": "eb50b115615886fce709842874537f1e4f693ea9c5efcf096a37f3ee45e085ea"
+      },
+      "command": "scripts/parsec.py research closeout exhibits",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_exhibits.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E3.2",
+      "result": "220 solver exact, 221 joint exact, 229 matched PI exact",
+      "source_requirement": "\u00a736"
+    },
+    {
+      "acceptance_criterion": "Verify exact zero stronger than NA bound match",
+      "actual_evidence": [
+        "independent-audit.json"
+      ],
+      "artifact_identity": {
+        "independent-audit.json": "655dffc0366864780d3d1a63d07e02546df5d4cf35556526aba67da3c682b7b5"
+      },
+      "command": "scripts/parsec.py research closeout audit",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_audit.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E3.3",
+      "result": "34 valid zero certificates",
+      "source_requirement": "\u00a737"
+    },
+    {
+      "acceptance_criterion": "Test all six price-of-uncertainty witness properties",
+      "actual_evidence": [
+        "logs/closeout-smoke.log"
+      ],
+      "artifact_identity": {
+        "logs/closeout-smoke.log": "a4e257e4edccd2835ff3b8edcc07ea621864bfdffbd04d8745ff8e860bc51b4d"
+      },
+      "command": "scripts/parsec.py research closeout smoke",
+      "final_status": "PASS",
+      "implementation_path": "tests/parsec_vl/test_closeout.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E3.4",
+      "result": "Zero, positive, gap, class mismatch, timing, physical probe",
+      "source_requirement": "\u00a738"
+    },
+    {
+      "acceptance_criterion": "Retain graph-factor results and compare optimization gain with information value",
+      "actual_evidence": [
+        "study_summary.json"
+      ],
+      "artifact_identity": {
+        "study_summary.json": "eb50b115615886fce709842874537f1e4f693ea9c5efcf096a37f3ee45e085ea"
+      },
+      "command": "scripts/parsec.py research closeout exhibits",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_exhibits.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E3.5",
+      "result": "40/60 larger with achievable gain above PI upper bound",
+      "source_requirement": "\u00a739"
+    },
+    {
+      "acceptance_criterion": "Retain common-state result and reproduce primary aggregates",
+      "actual_evidence": [
+        "admission_heldout/summary.json"
+      ],
+      "artifact_identity": {
+        "admission_heldout/summary.json": "67fbf9b723070cefb079698b4c935548b749eb0300687afb45391e5967b970eb"
+      },
+      "command": "scripts/parsec.py research closeout admission",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_admission.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E4.1",
+      "result": "All 240 cases reproduce 8,578 proposals",
+      "source_requirement": "\u00a740\u201342 A"
+    },
+    {
+      "acceptance_criterion": "Evaluate actual current reserve invariant and stratify",
+      "actual_evidence": [
+        "admission_heldout/summary.json"
+      ],
+      "artifact_identity": {
+        "admission_heldout/summary.json": "67fbf9b723070cefb079698b4c935548b749eb0300687afb45391e5967b970eb"
+      },
+      "command": "scripts/parsec.py research closeout admission",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_admission.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E4.2",
+      "result": "Zero summed rejects in 5,628 eligible offers",
+      "source_requirement": "\u00a742 B"
+    },
+    {
+      "acceptance_criterion": "Independently reconstruct policy reachability",
+      "actual_evidence": [
+        "independent-audit.json"
+      ],
+      "artifact_identity": {
+        "independent-audit.json": "655dffc0366864780d3d1a63d07e02546df5d4cf35556526aba67da3c682b7b5"
+      },
+      "command": "scripts/parsec.py research closeout audit",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_audit.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E4.3",
+      "result": "Policy-specific states checked",
+      "source_requirement": "\u00a742 C"
+    },
+    {
+      "acceptance_criterion": "Apply mandatory bypass and incremental speculative proposal handling",
+      "actual_evidence": [
+        "admission_heldout/summary.json"
+      ],
+      "artifact_identity": {
+        "admission_heldout/summary.json": "67fbf9b723070cefb079698b4c935548b749eb0300687afb45391e5967b970eb"
+      },
+      "command": "scripts/parsec.py research closeout audit",
+      "final_status": "PASS",
+      "implementation_path": "openvlharness/parsec_vl/research/admission.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E4.4",
+      "result": "1,084 remaining affordable rejections",
+      "source_requirement": "\u00a742 D"
+    },
+    {
+      "acceptance_criterion": "Explain every mandatory-only rejection with paired state evidence",
+      "actual_evidence": [
+        "admission_heldout/summary.json"
+      ],
+      "artifact_identity": {
+        "admission_heldout/summary.json": "67fbf9b723070cefb079698b4c935548b749eb0300687afb45391e5967b970eb"
+      },
+      "command": "scripts/parsec.py research closeout admission",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_admission.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E4.5",
+      "result": "264 outside invariant and accepted by bypass",
+      "source_requirement": "\u00a743"
+    },
+    {
+      "acceptance_criterion": "Recover sweep and development selection and report per-rule completion",
+      "actual_evidence": [
+        "historical_reanalysis/analysis/summary.json"
+      ],
+      "artifact_identity": {
+        "historical_reanalysis/analysis/summary.json": "cb204be24dbd9847adfc58eb63e45974c7e6baba478da1d574a5b38aa4fd31c2"
+      },
+      "command": "scripts/parsec.py research closeout aggregation",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_headroom_analysis.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E4.6",
+      "result": "Gamma 3 selected by historical zero unsafe criterion",
+      "source_requirement": "\u00a744\u201346"
+    },
+    {
+      "acceptance_criterion": "Freeze rule from five viable policy arms and independent development seeds",
+      "actual_evidence": [
+        "portfolio_selector.json"
+      ],
+      "artifact_identity": {
+        "portfolio_selector.json": "9c3c0c5b54fe6e6a948585237e9ae36ee43c9289450c5a90cd6a9bede3ce1483"
+      },
+      "command": "scripts/parsec.py research closeout portfolio-development",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_portfolio.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E5.1",
+      "result": "205 rules over 72 development cases",
+      "source_requirement": "\u00a748\u201350"
+    },
+    {
+      "acceptance_criterion": "Evaluate both populations with best constant and hindsight",
+      "actual_evidence": [
+        "portfolio_larger/summary.json"
+      ],
+      "artifact_identity": {
+        "portfolio_larger/summary.json": "e9e71c66592d1ccf5947e73ca885c2a26205266585774b69577d8e11bd8b8d57"
+      },
+      "command": "scripts/parsec.py research closeout portfolio-evaluation",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_portfolio.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E5.2",
+      "result": "All 300 reused evaluation cases",
+      "source_requirement": "\u00a751"
+    },
+    {
+      "acceptance_criterion": "Recompute serialized computation along weighted paths",
+      "actual_evidence": [
+        "independent-audit.json"
+      ],
+      "artifact_identity": {
+        "independent-audit.json": "655dffc0366864780d3d1a63d07e02546df5d4cf35556526aba67da3c682b7b5"
+      },
+      "command": "scripts/parsec.py research closeout audit",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_audit.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E5.3",
+      "result": "Serialized selection and aggregates checked",
+      "source_requirement": "\u00a752"
+    },
+    {
+      "acceptance_criterion": "Cluster paired statistics by actual layout signature",
+      "actual_evidence": [
+        "study_summary.json"
+      ],
+      "artifact_identity": {
+        "study_summary.json": "eb50b115615886fce709842874537f1e4f693ea9c5efcf096a37f3ee45e085ea"
+      },
+      "command": "scripts/parsec.py research closeout exhibits",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_exhibits.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E6.1",
+      "result": "20 primary, 40 larger signatures",
+      "source_requirement": "\u00a753\u201355"
+    },
+    {
+      "acceptance_criterion": "Analyze width, size and overlap with gains and limits",
+      "actual_evidence": [
+        "tables/template_summary.csv"
+      ],
+      "artifact_identity": {
+        "tables/template_summary.csv": "849af2cb71939c717f3a2c822cfba11aa0ba6e3b3bd5f3b7a524a1eb62fc45dd"
+      },
+      "command": "scripts/parsec.py research closeout exhibits",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_exhibits.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E6.2",
+      "result": "25 meaningful gains across 21 larger signatures",
+      "source_requirement": "\u00a756"
+    },
+    {
+      "acceptance_criterion": "Reject invalid paid state, support and duplicate proposal at solver and verifier",
+      "actual_evidence": [
+        "logs/closeout-smoke.log"
+      ],
+      "artifact_identity": {
+        "logs/closeout-smoke.log": "a4e257e4edccd2835ff3b8edcc07ea621864bfdffbd04d8745ff8e860bc51b4d"
+      },
+      "command": "scripts/parsec.py research closeout smoke",
+      "final_status": "PASS",
+      "implementation_path": "openvlharness/parsec_vl/research/recovery.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E7.1",
+      "result": "Invalid-input witnesses pass",
+      "source_requirement": "\u00a757\u201358"
+    },
+    {
+      "acceptance_criterion": "Unknown candidate is unresolved unless a certified bound dominates",
+      "actual_evidence": [
+        "logs/closeout-smoke.log"
+      ],
+      "artifact_identity": {
+        "logs/closeout-smoke.log": "a4e257e4edccd2835ff3b8edcc07ea621864bfdffbd04d8745ff8e860bc51b4d"
+      },
+      "command": "scripts/parsec.py research closeout smoke",
+      "final_status": "PASS",
+      "implementation_path": "tests/parsec_vl/test_closeout.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E7.2",
+      "result": "Improving and dominated limit witnesses pass",
+      "source_requirement": "\u00a759"
+    },
+    {
+      "acceptance_criterion": "Historical Track D analytical and held-out conformance",
+      "actual_evidence": [
+        "information_closure/summary.json"
+      ],
+      "artifact_identity": {
+        "information_closure/summary.json": "ed193437e321cf589de1e10b58323eb0a36b919abac0eb01bff31695904a04cc"
+      },
+      "command": "scripts/parsec.py research closeout information-closure",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_recovery.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E7.3",
+      "result": "30 witnesses, 120 held-out and 2,202 labels; unchanged",
+      "source_requirement": "\u00a760"
+    },
+    {
+      "acceptance_criterion": "Prove affordability, mandatory-only corollary and sufficient closure",
+      "actual_evidence": [
+        "logs/closeout-smoke.log"
+      ],
+      "artifact_identity": {
+        "logs/closeout-smoke.log": "a4e257e4edccd2835ff3b8edcc07ea621864bfdffbd04d8745ff8e860bc51b4d"
+      },
+      "command": "scripts/parsec.py research closeout smoke",
+      "final_status": "PASS",
+      "implementation_path": "docs/icaps2027/closeout/THEORY_AND_ROADMAP.md",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E8.1",
+      "result": "Formal proof and analytical tests",
+      "source_requirement": "\u00a761\u201364"
+    },
+    {
+      "acceptance_criterion": "Verify common probe policies on observed branches",
+      "actual_evidence": [
+        "independent-audit.json"
+      ],
+      "artifact_identity": {
+        "independent-audit.json": "655dffc0366864780d3d1a63d07e02546df5d4cf35556526aba67da3c682b7b5"
+      },
+      "command": "scripts/parsec.py research closeout audit",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_audit.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E8.2",
+      "result": "1,403 branch witnesses independently replayed",
+      "source_requirement": "\u00a765\u201366"
+    },
+    {
+      "acceptance_criterion": "Explain single false-safe result without hidden route choice",
+      "actual_evidence": [
+        "information_closure/summary.json"
+      ],
+      "artifact_identity": {
+        "information_closure/summary.json": "ed193437e321cf589de1e10b58323eb0a36b919abac0eb01bff31695904a04cc"
+      },
+      "command": "scripts/parsec.py research closeout information-closure",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_recovery.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E8.3",
+      "result": "Counterexample recovered at the actual replayed state",
+      "source_requirement": "\u00a766"
+    },
+    {
+      "acceptance_criterion": "Preserve branch and staged merge and digest original inputs",
+      "actual_evidence": [
+        "provenance/inputs.json"
+      ],
+      "artifact_identity": {
+        "provenance/inputs.json": "75705b942346cf41b648202e347acb10b9e3032e3710832e27b5b7e2fbd9f218"
+      },
+      "command": "scripts/parsec.py research closeout provenance",
+      "final_status": "PASS",
+      "implementation_path": "docs/icaps2027/closeout/ANALYSIS_PROTOCOL.md",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E9.1",
+      "result": "Snapshot, staged and unstaged binary patches, index and raw identities",
+      "source_requirement": "\u00a719\u201324"
+    },
+    {
+      "acceptance_criterion": "Identify recorded original and nearest recoverable source",
+      "actual_evidence": [
+        "provenance/audit.json"
+      ],
+      "artifact_identity": {
+        "provenance/audit.json": "7fe7f5d0fe9e5998e8c7b998838bbddfaf03e2abaeb933a5803e4d437607e31d"
+      },
+      "command": "scripts/parsec.py research closeout provenance",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_provenance.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E9.2",
+      "result": "Three recorded execution mismatches documented",
+      "source_requirement": "\u00a767\u201368"
+    },
+    {
+      "acceptance_criterion": "Check original Track D tiers and file identity",
+      "actual_evidence": [
+        "provenance/audit.json"
+      ],
+      "artifact_identity": {
+        "provenance/audit.json": "7fe7f5d0fe9e5998e8c7b998838bbddfaf03e2abaeb933a5803e4d437607e31d"
+      },
+      "command": "scripts/parsec.py research closeout provenance",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_provenance.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E9.3",
+      "result": "Checked original 30/60/120/48 tiers",
+      "source_requirement": "\u00a769"
+    },
+    {
+      "acceptance_criterion": "Independently rebuild principal numerical evidence",
+      "actual_evidence": [
+        "independent-audit.json"
+      ],
+      "artifact_identity": {
+        "independent-audit.json": "655dffc0366864780d3d1a63d07e02546df5d4cf35556526aba67da3c682b7b5"
+      },
+      "command": "scripts/parsec.py research closeout audit",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_audit.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E9.4",
+      "result": "Independent reference, risk, recovery and portfolio reductions",
+      "source_requirement": "\u00a770"
+    },
+    {
+      "acceptance_criterion": "Generate five principal PDF and PNG exhibits",
+      "actual_evidence": [
+        "figures/05-structural-generalization.pdf"
+      ],
+      "artifact_identity": {
+        "figures/05-structural-generalization.pdf": "2a0eaf3930204817c57d52585e14d87e8708353fb53a80401726361d8eeb4415"
+      },
+      "command": "scripts/parsec.py research closeout exhibits",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_exhibits.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E12.1",
+      "result": "Five primary and three alternative exhibits",
+      "source_requirement": "\u00a7101"
+    },
+    {
+      "acceptance_criterion": "Generate publication tables and numerical output",
+      "actual_evidence": [
+        "tables/headroom.tex"
+      ],
+      "artifact_identity": {
+        "tables/headroom.tex": "641ae2b2aca29d8c9f1a3bea768b5e6caa4319221131e2f2cbb50a4f03156bbc"
+      },
+      "command": "scripts/parsec.py research closeout exhibits",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_exhibits.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "E12.2",
+      "result": "CSV, JSON, and LaTeX",
+      "source_requirement": "\u00a7102"
+    },
+    {
+      "acceptance_criterion": "Retain portfolio failure against the strongest constant",
+      "actual_evidence": [
+        "portfolio_larger/summary.json"
+      ],
+      "artifact_identity": {
+        "portfolio_larger/summary.json": "e9e71c66592d1ccf5947e73ca885c2a26205266585774b69577d8e11bd8b8d57"
+      },
+      "command": "scripts/parsec.py research closeout portfolio-evaluation",
+      "final_status": "NEGATIVE_SCIENTIFIC_RESULT",
+      "implementation_path": "scripts/icaps_closeout_portfolio.py",
+      "limitations": "Deadline-dependent serialized estimates",
+      "priority": "P0",
+      "requirement_id": "E5.N",
+      "result": "Frozen selector lost to lookahead",
+      "source_requirement": "\u00a752"
+    },
+    {
+      "acceptance_criterion": "Distinguish timing equivalence, decisions and physical charges",
+      "actual_evidence": [
+        "production_timing/summary.json"
+      ],
+      "artifact_identity": {
+        "production_timing/summary.json": "fb75f3ccbd658f973deef06c08a52979066036297d032f91bf72a7fd7fdee290"
+      },
+      "command": "scripts/parsec.py research closeout trace-audit",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_traces.py",
+      "limitations": "",
+      "priority": "P1",
+      "requirement_id": "P1.1",
+      "result": "180 paired rows; physical schedule unavailable",
+      "source_requirement": "\u00a771\u201373"
+    },
+    {
+      "acceptance_criterion": "Recover real trace exposures and de-duplicate official examples",
+      "actual_evidence": [
+        "real_trace_audit/summary.json"
+      ],
+      "artifact_identity": {
+        "real_trace_audit/summary.json": "af8ec16a94cba70968875e4d6e1063a73a1e47f71d849530a1e2e048dbdc8917"
+      },
+      "command": "scripts/parsec.py research closeout trace-audit",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_traces.py",
+      "limitations": "",
+      "priority": "P1",
+      "requirement_id": "P1.2",
+      "result": "198 investigations, 182 unique examples",
+      "source_requirement": "\u00a785\u201388"
+    },
+    {
+      "acceptance_criterion": "Recover original execution bytes wherever available",
+      "actual_evidence": [
+        "provenance/audit.json"
+      ],
+      "artifact_identity": {
+        "provenance/audit.json": "7fe7f5d0fe9e5998e8c7b998838bbddfaf03e2abaeb933a5803e4d437607e31d"
+      },
+      "command": "scripts/parsec.py research closeout provenance",
+      "final_status": "INSUFFICIENT_EVIDENCE",
+      "implementation_path": "scripts/icaps_closeout_provenance.py",
+      "limitations": "Recorded hashes and nearest delivered versions preserved",
+      "priority": "P1",
+      "requirement_id": "P1.3",
+      "result": "No exact original execution copy of three Track A files found",
+      "source_requirement": "\u00a768"
+    },
+    {
+      "acceptance_criterion": "Run full frozen structural population",
+      "actual_evidence": [
+        "structural_generalization/summary.json"
+      ],
+      "artifact_identity": {
+        "structural_generalization/summary.json": "b1592d6213073182054e1bb8ec0063790da620093264157a4ff6eadfe12c447f"
+      },
+      "command": "scripts/parsec.py research closeout fresh",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_fresh.py",
+      "limitations": "46 distinct achieved signatures; factor coupling and shared-host timing",
+      "priority": "P2",
+      "requirement_id": "E10",
+      "result": "48 cases and 24 nominal cells",
+      "source_requirement": "\u00a774\u201380"
+    },
+    {
+      "acceptance_criterion": "Preserve the reversal of the historical overlap association",
+      "actual_evidence": [
+        "tables/fresh_factorial.csv"
+      ],
+      "artifact_identity": {
+        "tables/fresh_factorial.csv": "b39cbc480d7000b6b1fdc0f0554a6ea9b19150267592574c9c51af54792bb9b6"
+      },
+      "command": "scripts/parsec.py research closeout exhibits",
+      "final_status": "NEGATIVE_SCIENTIFIC_RESULT",
+      "implementation_path": "scripts/icaps_closeout_exhibits.py",
+      "limitations": "Designed cells rather than population estimates",
+      "priority": "P2",
+      "requirement_id": "E10.N",
+      "result": "High overlap had greater headroom in this generator",
+      "source_requirement": "\u00a780"
+    },
+    {
+      "acceptance_criterion": "Run full robust route-aware comparison and cost logging",
+      "actual_evidence": [
+        "supplementary_route_study/summary.json"
+      ],
+      "artifact_identity": {
+        "supplementary_route_study/summary.json": "696a86bca119fc7f482a7c9ea3d93afb9a8756ac45c9f204b11701acbeb915c9"
+      },
+      "command": "scripts/parsec.py research closeout routes",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_routes.py",
+      "limitations": "",
+      "priority": "P2",
+      "requirement_id": "E11",
+      "result": "107 exact comparisons across 120 attempted workloads",
+      "source_requirement": "\u00a781\u201384"
+    },
+    {
+      "acceptance_criterion": "Validate capped six-plan manifest locally",
+      "actual_evidence": [
+        "real_tools/preflight.json"
+      ],
+      "artifact_identity": {
+        "real_tools/preflight.json": "e19aca6dab2d47785e64e5276ae5085b2aa33451e649e9347d8afde24210e84c"
+      },
+      "command": "scripts/parsec.py research closeout preflight",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_real_visual.py",
+      "limitations": "",
+      "priority": "P3",
+      "requirement_id": "E13.1",
+      "result": "6 plans, 72-call cap, 0 actual",
+      "source_requirement": "\u00a789"
+    },
+    {
+      "acceptance_criterion": "Execute authorized real visual tools if applicable",
+      "actual_evidence": [
+        "real_tools/preflight.json"
+      ],
+      "artifact_identity": {
+        "real_tools/preflight.json": "e19aca6dab2d47785e64e5276ae5085b2aa33451e649e9347d8afde24210e84c"
+      },
+      "command": "preflight only",
+      "final_status": "BLOCKED",
+      "implementation_path": "scripts/icaps_real_visual.py",
+      "limitations": "Specific fixed-plan authorization and backend readiness unavailable; local GPU telemetry unavailable",
+      "priority": "P3",
+      "requirement_id": "E13.2",
+      "result": "Actual execution not performed",
+      "source_requirement": "\u00a790"
+    },
+    {
+      "acceptance_criterion": "Run additional natural-agent comparison only after the action-exposure gate",
+      "actual_evidence": [
+        "real_trace_audit/summary.json"
+      ],
+      "artifact_identity": {
+        "real_trace_audit/summary.json": "af8ec16a94cba70968875e4d6e1063a73a1e47f71d849530a1e2e048dbdc8917"
+      },
+      "command": "scripts/parsec.py research closeout trace-audit",
+      "final_status": "DEFERRED_OPTIONAL",
+      "implementation_path": "scripts/icaps_closeout_traces.py",
+      "limitations": "Deferred by design",
+      "priority": "P3",
+      "requirement_id": "E13.3",
+      "result": "Natural action-plan count zero; exposure gate unmet",
+      "source_requirement": "\u00a791"
+    },
+    {
+      "acceptance_criterion": "Check claim identities, pooling, policy classes and units",
+      "actual_evidence": [
+        "CLAIMS.json",
+        "independent-audit.json",
+        "logs/corruption-checks.log"
+      ],
+      "artifact_identity": {
+        "CLAIMS.json": "40d80e42e494c3989a681a9981c84a28eacbeb14e880b05f1982c66d2b17f3ec",
+        "independent-audit.json": "655dffc0366864780d3d1a63d07e02546df5d4cf35556526aba67da3c682b7b5",
+        "logs/corruption-checks.log": "550c3f060f59c8d310ba002b260479cc3f1b1b8d7ede265ec6bf3b5b51a6c512"
+      },
+      "command": "scripts/verify_icaps_closeout_claims.py",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_report.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "V1",
+      "result": "Claims validated against independent evidence and 12 corruptions rejected",
+      "source_requirement": "\u00a7104\u2013105"
+    },
+    {
+      "acceptance_criterion": "Run full retained Python regression",
+      "actual_evidence": [
+        "logs/final-regression.log"
+      ],
+      "artifact_identity": {
+        "logs/final-regression.log": "09ac17b333e579e08d8c17f6028eb4235a26dee9620c951dee2953c04c2b8e45"
+      },
+      "command": ".venv/bin/python -m pytest -q tests",
+      "final_status": "PASS",
+      "implementation_path": "tests",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "V2",
+      "result": "1144 passed, 3 warnings, 451 subtests passed in 150.50s (0:02:30)",
+      "source_requirement": "\u00a7112\u2013113"
+    },
+    {
+      "acceptance_criterion": "Exercise full offline launcher and identity revalidation",
+      "actual_evidence": [
+        "logs/closeout-full.log"
+      ],
+      "artifact_identity": {
+        "logs/closeout-full.log": "beb6496119af2e65b29b4be2f36c8bb2561f514e1ccc0e934abb0b2c0e8c87f1"
+      },
+      "command": "scripts/parsec.py research closeout full",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_cli.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "V3",
+      "result": "All components executed or checksum-revalidated on closeout run",
+      "source_requirement": "\u00a7106\u2013109"
+    },
+    {
+      "acceptance_criterion": "Extract checked archives and regenerate exhibits with independent imports",
+      "actual_evidence": [
+        "logs/isolated-reproduction.log"
+      ],
+      "artifact_identity": {
+        "logs/isolated-reproduction.log": "d54dc70028db0b4ebbbb7ce394bebec650cc668cf414da3681dfd43df5e668ff"
+      },
+      "command": "bash scripts/reproduce_icaps_closeout.sh",
+      "final_status": "PASS",
+      "implementation_path": "scripts/reproduce_icaps_closeout.sh",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "V4",
+      "result": "Independent package verification",
+      "source_requirement": "\u00a7110\u2013114"
+    },
+    {
+      "acceptance_criterion": "Deliver final report, quantitative claims and advisor evidence",
+      "actual_evidence": [
+        "REPORT.md",
+        "CLAIMS.json"
+      ],
+      "artifact_identity": {
+        "CLAIMS.json": "40d80e42e494c3989a681a9981c84a28eacbeb14e880b05f1982c66d2b17f3ec",
+        "REPORT.md": "c99e378efbb155cbc194a119769774aa3546f6173f3b08cffa535878c35b4c96"
+      },
+      "command": "generate closeout report",
+      "final_status": "PASS",
+      "implementation_path": "scripts/icaps_closeout_report.py",
+      "limitations": "",
+      "priority": "P0",
+      "requirement_id": "V5",
+      "result": "Report includes 20 sections and 30 direct answers",
+      "source_requirement": "\u00a7116\u2013129"
+    }
+  ]
+}

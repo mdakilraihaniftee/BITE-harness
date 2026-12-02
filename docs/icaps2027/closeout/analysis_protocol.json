@@ -1,0 +1,21 @@
+{
+  "study": "icaps2027-closeout",
+  "run": "run-20261202",
+  "branch": "icaps_27",
+  "baseline_head": "0f14c935f310622885e36ec9564f9ba9665d6303",
+  "merge_head": "5980f01fac7473b6b0d8d5971eca0286f61e8bf4",
+  "populations": {"development": 60, "larger_development": 12, "heldout": 240, "larger": 60, "recovery_analytical": 30, "recovery_heldout": 120},
+  "objective": "Expected time until required evidence is ready, in ms, plus declared global charge penalty",
+  "primary_reference": "Adopted dependencies, supported guards, world-invariant durations, event decisions, full finite weighted support",
+  "perfect_information_reference": "Same adopted event contract with the true world revealed before dispatch. Physical observations, evidence adoption, budgets, resources and guard timing continue to apply.",
+  "lower_bounds": {"perfect_information": ["analytical workload/critical path/union", "exact relaxed private per-world solve with analytical fallback", "matched per-world exact solve or bounded interval"], "nonanticipative": ["perfect-information lower bounds", "complete root-shared relaxation", "private exact reference", "adopted exact reference"]},
+  "exact_comparison": "Rational equality for recorded objective fractions and new certificate endpoints. Never infer equality from rounded values.",
+  "near_optimization": {"relative": 0.02, "absolute_ms": 100, "require_both": true},
+  "near_zero_information_ms": 1,
+  "solver_limits": {"pi_world_seconds": 1, "pi_world_states": 50000, "exact_adopted_seconds": 3, "exact_adopted_states": 150000, "recorded_policy_evaluation_states": 200000, "track_d_viability_states": 200000, "track_d_viability_seconds": 5, "track_d_operational_seconds": 60},
+  "portfolio": {"candidates": ["base", "lookahead", "fixed_canonical", "generic", "selected"], "feature_thresholds": {"operations": [6, 8, 10, 12, 16], "ready_width": [2, 3, 4, 5, 6]}, "rule_family": "constant or depth-one split", "objective": "mean serialized objective including feature/selection overhead, with complete support required", "tie_break": "constant before split, then declared policy and feature order", "larger_seed": 51899, "measure_order_seed": 28601},
+  "admission": {"gammas": [0.5, 0.75, 1, 1.5, 2, 3], "development_selection": "Use historical zero unsafe criterion or lexicographically minimize unsafe then maximize safe", "truth": "fixed-obligation union in all compatible worlds and every budget coordinate", "views": ["archived common", "invariant-conditioned replay", "policy-specific reachability", "matched mandatory-first incremental replay"], "archive_replay_caveat": "Deadline-dependent strong trajectories require exact per-instance aggregate comparison; divergences remain flagged."},
+  "statistics": {"unit": "paired parameterizations grouped by graph/template", "bootstrap_draws": 4000, "seed": 11537, "interval_interpretation": "Sensitivity across evaluated clusters, conditional on designed benchmark"},
+  "fresh_structural": {"conditional_on_P0": true, "sizes": [6, 10, 16], "widths": ["narrow", "wide"], "overlap": ["low", "high"], "speculation": [false, true], "replicates": 2, "seed": 384721, "deadlines_ms": [2, 8, 32], "exclusion": "Report failed or coupled achieved factors, solver limits retained"},
+  "stop": "Finite prespecified work caps. Retain unknowns and negative outcomes. No external inference without independent capability authorization."
+}

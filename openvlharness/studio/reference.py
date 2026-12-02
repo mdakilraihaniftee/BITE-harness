@@ -46,6 +46,8 @@ COUNT_NOTE = (
     "Official annotated instance count for this row; annotations are not guaranteed "
     "to be an exhaustive visual truth."
 )
+# Exact text after whitespace collapsing and case folding (synthetic sign-reading scenes).
+TEXT_RULE = "normalized_exact_text"
 # Dataset loader classes whose deterministic evaluation rule is known here.
 _RULES = {"FSC147Dataset": (COUNT_RULE, "integer_count")}
 
@@ -71,6 +73,13 @@ def _source(run: Path, reference_dir: Path | None) -> dict[str, Any] | None:
 
 def evaluate(prediction: Any, reference: Any, rule: str | None) -> dict[str, Any] | None:
     """Deterministic correctness under the benchmark's own normalization rule."""
+    if rule == TEXT_RULE:
+        def normal(value):
+            return " ".join(str(value).split()).casefold()
+
+        return {"rule": rule, "valid": True, "prediction": prediction, "parsed_prediction": prediction,
+                "reference": reference, "correct": prediction is not None and normal(prediction) == normal(reference),
+                "parse_failed": prediction is None, "absolute_error": None}
     if rule != COUNT_RULE:
         return None
     from evaluation_kit.dataset.utils.fsc147 import parse_count
@@ -158,7 +167,11 @@ class ReferenceResolver:
             if question is not None and str(row.get("question", "")).strip() != str(question).strip():
                 return {"error": "Dataset question does not match the recorded task.", "provenance": provenance}
             rule, answer_type = _RULES.get(type(dataset).__name__, (None, "unknown"))
-        answer = row.get("answer")
+        from evaluation_kit.dataset.benchmark_catalog import BENCHMARKS
+
+        column = BENCHMARKS[name].reference_column if name in BENCHMARKS else "answer"
+        answer = row.get(column)
+        provenance["reference_column"] = column
         if answer is None or (isinstance(answer, float) and math.isnan(answer)):
             return {"unavailable": "No row-level answer is stored in the TSV.", "provenance": provenance}
         value = str(answer)
@@ -171,7 +184,8 @@ class ReferenceResolver:
                     break
                 except (ValueError, SyntaxError):
                     continue
-        if type(dataset).__name__ in {"FSCD147BBoxDataset", "FSCDLVISBBoxDataset"}:
+        box_format = BENCHMARKS[name].answer_format in {"bounding_boxes", "category_labeled_boxes"} if name in BENCHMARKS else False
+        if box_format or type(dataset).__name__ in {"FSCD147BBoxDataset", "FSCDLVISBBoxDataset"}:
             provenance["coordinate_frame"] = "normalized_xyxy_1000"
             provenance["image_ref"] = "input_image_1"
         provenance.update(
@@ -292,5 +306,6 @@ class ReferenceResolver:
         }
         if not isinstance(record, dict) or any(record.get(key) != value for key, value in checks.items()):
             return None
-        return {key: record[key] for key in ("status", "scope", "rows", "split_rows", "metrics") if key in record}
+        return {key: record[key] for key in ("status", "scope", "rows", "split_rows", "metrics", "row", "judge_model",
+                                             "judge_configuration", "evaluation_scope_note") if key in record}
 

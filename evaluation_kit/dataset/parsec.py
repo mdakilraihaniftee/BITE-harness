@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from PIL import Image
 
 from . import DATASET_CLASSES, build_dataset
+from .benchmark_catalog import BENCHMARKS, DOMAINS, TIERS, tool_profile as catalog_tool_profile
 from .hf_release import HF_SPLITS, hf_tsv_url
 from .local_access import local_only
 
@@ -68,11 +69,37 @@ class Benchmark:
     tool_profile: str
     service_dependencies: tuple[str, ...]
     source: str | None
+    display_tier: str = "INHERITED"
+    answer_format: str = "text"
+    evaluation_method: str = "loader-specific"
+    required_capabilities: tuple[str, ...] = ()
+    optional_capabilities: tuple[str, ...] = ()
+    supports_multiple_images: bool = False
+    license_information: str = "See the original dataset terms"
+    parent: str | None = None
+
+
+_MEMBERSHIP = {"TABLE1": "PAPER_MAIN", "EXTENDED": "PAPER_APPENDIX", "SUBSET": "OFFICIAL_SUBSET"}
+_ANSWER_TYPES = {"bounding_boxes": "boxes", "category_labeled_boxes": "boxes", "multiple_choice": "choice"}
 
 
 def benchmark(name: str) -> Benchmark:
     if not NAME.fullmatch(name):
         raise ValueError("Invalid dataset identifier")
+    spec = BENCHMARKS.get(name)
+    if spec is not None:
+        cls = LOADERS.get(name)
+        searchy = spec.domain == "search" or "text_search" in spec.optional_capabilities
+        return Benchmark(
+            name, spec.display_name, spec.domain, spec.task_type, spec.official_split,
+            _MEMBERSHIP[spec.tier], cls.__name__ if cls else "custom TSV", getattr(cls, "MODALITY", "IMAGE"),
+            _ANSWER_TYPES.get(spec.answer_format, spec.answer_format), spec.official_metrics,
+            spec.judge_requirement, catalog_tool_profile(name),
+            ("model", "tool router") + (("text search", "webpage visit") if searchy else ()),
+            spec.dataset_source, spec.tier, spec.answer_format, spec.evaluation_method,
+            spec.required_capabilities, spec.optional_capabilities, spec.supports_multiple_images,
+            spec.license_information, spec.parent,
+        )
     cls = LOADERS.get(name)
     loader = cls.__name__ if cls else "custom TSV"
     task = getattr(cls, "TYPE", "VQA")
@@ -138,9 +165,14 @@ def catalog(domain: str | None = None) -> list[dict]:
         if domain and info.research_domain != domain:
             continue
         path = table_path(name)
+        from .benchmark_suite import local_status
+
         records.append({
             **asdict(info),
+            "domain_label": DOMAINS.get(info.research_domain, info.research_domain),
+            "tier_label": TIERS.get(info.display_tier, info.display_tier),
             "data_status": "TABLE_PRESENT" if path.is_file() else "DATA_MISSING",
+            "local_data_status": local_status(name)["local_data_status"],
             "eval_status": "EXPERIMENTAL" if info.paper_membership == "INHERITED_UNTESTED" else "REQUIRES_PREDICTIONS",
         })
     return records
@@ -159,9 +191,31 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+_FILE_DIGESTS: dict[tuple[str, int, int], str] = {}
+
+
 def _file_digest(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+    """SHA-256 of a file, cached by (path, size, mtime) for large dataset tables."""
+    stat = path.stat()
+    key = (str(path.resolve()), stat.st_size, stat.st_mtime_ns)
+    if key not in _FILE_DIGESTS:
+        with path.open("rb") as stream:
+            _FILE_DIGESTS[key] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return _FILE_DIGESTS[key]
+
+
+def _image_size(value: str) -> tuple[int, int] | None:
+    try:
+        if value.startswith("data:"):
+            source = io.BytesIO(base64.b64decode(value.split(",", 1)[1]))
+        elif value.startswith(("http://", "https://")):
+            return None
+        else:
+            source = value
+        with Image.open(source) as image:
+            return image.size
+    except (OSError, ValueError, binascii.Error):
+        return None
 
 
 def _image(value: str, image_root: Path, embedded_dir: Path | None) -> tuple[str, str]:
@@ -214,7 +268,8 @@ def build_public_task(
     if dataset is None or not 0 <= position < len(dataset.data):
         raise ValueError(f"Row {position} is outside the available positions for {name}")
     cls = type(dataset).__name__
-    allow = SPECIAL | LOADER_PUBLIC_FIELDS.get(cls, set())
+    spec = BENCHMARKS.get(name)
+    allow = SPECIAL | LOADER_PUBLIC_FIELDS.get(cls, set()) | set(spec.public_fields if spec else ())
     public_columns = [field for field in dataset.data.columns if field in allow]
     public = dataset if seal else copy(dataset)
     public.data = dataset.data.loc[:, public_columns]
@@ -230,6 +285,9 @@ def build_public_task(
         if kind == "image":
             value, fingerprint = _image(str(value), Path(getattr(dataset, "img_root", ".")), embedded_dir)
             images.append({"alias": f"input_image_{len(images) + 1}", "identity": fingerprint})
+            size = _image_size(value)
+            if size is not None:
+                images[-1]["width"], images[-1]["height"] = size
             identity.append((kind, fingerprint))
         elif kind == "text" and isinstance(value, str):
             identity.append((kind, value))
@@ -256,6 +314,13 @@ def build_public_task(
         "dataset_revision": _file_digest(Path(source)) if source and Path(source).is_file() else None,
         "images": images, "image_count": len(images),
         "domain": info.research_domain, "task_type": task_type,
+        "display_name": info.display_name, "tier": info.display_tier,
+        "answer_format": info.answer_format if info.paper_membership != "CUSTOM" else task_type,
+        "evaluation_protocol": info.evaluation_method, "official_metrics": info.official_metrics,
+        "judge_requirement": info.judge_requirement,
+        "eligible_capabilities": sorted(set(info.required_capabilities) | set(info.optional_capabilities)),
+        "public_question": str(row["question"]) if "question" in row and isinstance(row["question"], str) else None,
+        "interleaving": [part["type"] for part in prompt],
         "ground_truth_policy": "sealed_not_passed_to_runtime_or_persisted_run",
     }
 
@@ -263,8 +328,10 @@ def build_public_task(
 def verify_public_task(dataset, task: dict) -> None:
     _, rebuilt = build_public_task(dataset, task["dataset"], int(task["row_position"]))
     fields = ("dataset_index", "prompt_sha256", "dataset_revision")
-    images = [{key: item.get(key) for key in ("alias", "identity")} for item in task.get("images", [])]
-    if any(task.get(key) != rebuilt[key] for key in fields) or images != rebuilt["images"]:
+    keys = ("alias", "identity")
+    images = [{key: item.get(key) for key in keys} for item in task.get("images", [])]
+    expected = [{key: item.get(key) for key in keys} for item in rebuilt["images"]]
+    if any(task.get(key) != rebuilt[key] for key in fields) or images != expected:
         raise ValueError("Dataset revision, row, or public prompt does not match the recorded task.")
 
 

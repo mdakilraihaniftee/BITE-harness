@@ -56,6 +56,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def load_project_env(root: Path | None = None) -> None:
+    """Read the repository's .env as data (as scripts/env.sh does) for variables not already set.
+
+    A Studio started from a script then sees the same dataset root (LMUData) and service
+    settings as one started by the launchers, so dataset references and images resolve.
+    """
+    env_file = (root or Path(__file__).resolve().parents[1]) / ".env"
+    if not env_file.is_file():
+        return
+    from dotenv import dotenv_values
+
+    for name, value in dotenv_values(env_file).items():
+        if value is not None and name not in os.environ:
+            os.environ[name] = value
+
+
 def port_is_available(host: str, port: int) -> bool:
     bind_host = "127.0.0.1" if host in {"localhost", "0.0.0.0", "::"} else host
     family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET

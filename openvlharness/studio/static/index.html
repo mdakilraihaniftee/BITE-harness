@@ -17,6 +17,10 @@
     </div>
     <div class="connection-controls">
       <label><span class="sr-only">Select run</span><select id="run-select" disabled><option>Select a run</option></select></label>
+      <div id="view-switch" class="segmented view-switch hidden" role="radiogroup" aria-label="Presentation or technical view">
+        <button type="button" role="radio" data-view="advisor" aria-checked="true" title="Simplified research presentation">Advisor View</button>
+        <button type="button" role="radio" data-view="technical" aria-checked="false" title="Complete Investigation Studio">Technical View</button>
+      </div>
       <span id="connection-state" class="status-chip idle">Disconnected</span>
       <div class="segmented theme-switch" role="radiogroup" aria-label="Color theme">
         <button type="button" role="radio" data-theme-choice="light" aria-checked="false" title="Light theme">Light</button>
@@ -29,6 +33,53 @@
   <main>
     <!-- Connection and link problems are shown here, never only inside a collapsed section. -->
     <div id="app-notice" class="graph-notice app-notice hidden" role="status" aria-live="polite"></div>
+
+    <section id="advisor-view" class="advisor-view hidden" aria-label="Advisor View"></section>
+
+    <details id="demo-panel" class="panel bench-explorer hidden" open>
+      <summary class="panel-heading"><div><p class="eyebrow">Advisor demonstrations</p><h2>PARSEC-VL in five investigations</h2></div><span id="demo-status" class="muted">Recorded replay · switch methodologies without editing code</span></summary>
+      <div class="bench-body">
+        <nav id="demo-nav" class="bench-domains" aria-label="Demonstrations"></nav>
+        <div id="demo-body" class="demo-body"></div>
+        <div id="demo-compare" class="demo-compare" aria-live="polite"></div>
+      </div>
+    </details>
+
+    <details id="bench-explorer" class="panel bench-explorer" open>
+      <summary class="panel-heading"><div><p class="eyebrow">Downstream benchmarks</p><h2>Benchmark explorer</h2></div><span id="bench-coverage" class="muted" role="status">Connect to load the benchmark catalog.</span></summary>
+      <div class="bench-body">
+        <nav id="bench-domains" class="bench-domains" aria-label="Benchmark groups"></nav>
+        <div id="bench-list" class="bench-list" aria-label="Benchmarks"></div>
+        <section id="bench-detail" class="bench-detail hidden" aria-label="Selected benchmark">
+          <header id="bench-meta" class="bench-meta"></header>
+          <form class="dataset-fields bench-launch" aria-label="Launch configuration">
+            <label>Workers <select id="bench-workers"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
+            <label>Scheduler <select id="bench-scheduler"><option>off</option><option>e0</option><option>e1</option><option>e2</option><option>e3</option><option>e4</option><option selected>e5</option></select></label>
+            <label>E5 profile <select id="bench-profile"><option>baseline</option><option>optimized</option><option selected>further</option></select></label>
+            <label class="check"><input id="bench-memory" type="checkbox" checked> Memory</label>
+            <label class="check"><input id="bench-peer" type="checkbox" checked> Peer communication</label>
+            <label class="check"><input id="bench-estimates" type="checkbox" checked> Coordinator updates</label>
+            <button id="bench-refresh" type="button" class="quiet">Refresh</button>
+          </form>
+          <div id="bench-examples" class="bench-examples"></div>
+          <section id="bench-preview" class="bench-preview hidden" aria-label="Example preview"></section>
+        </section>
+      </div>
+    </details>
+
+    <details id="run-history" class="panel bench-explorer">
+      <summary class="panel-heading"><div><p class="eyebrow">Recorded runs</p><h2>Run history and comparison</h2></div></summary>
+      <div class="dataset-fields hist-filters">
+        <label>Benchmark <select id="hist-benchmark"></select></label>
+        <label>Domain <select id="hist-domain"></select></label>
+        <label>Task type <select id="hist-type"></select></label>
+        <label>Status <select id="hist-status"></select></label>
+        <label>Workers <select id="hist-workers"></select></label>
+        <label>Scheduler <select id="hist-scheduler"></select></label>
+      </div>
+      <div id="hist-table" class="bench-examples"></div>
+      <div id="hist-compare" class="bench-examples"></div>
+    </details>
 
     <details id="dataset-browser" class="panel dataset-browser">
       <summary class="panel-heading"><h2>Dataset tasks</h2></summary>
@@ -81,8 +132,13 @@
     </section>
 
     <details id="dataset-evidence" class="panel dataset-browser hidden" open>
-      <summary class="panel-heading"><h2>Dataset images</h2></summary>
+      <summary class="panel-heading"><h2>Input images and visual evidence</h2></summary>
       <div id="dataset-images" class="dataset-preview"></div>
+    </details>
+
+    <details id="search-evidence" class="panel dataset-browser hidden" open>
+      <summary class="panel-heading"><div><p class="eyebrow">External evidence</p><h2>Search and webpage evidence</h2></div><span id="search-meta" class="muted"></span></summary>
+      <div id="search-list" class="search-list"></div>
     </details>
 
     <!-- Simple view: one picture of who is working, with the tools each agent used. -->
@@ -325,6 +381,10 @@
   <script src="/static/simple-team.js" defer></script>
   <script src="/static/parsec-view.js" defer></script>
   <script src="/static/architecture-graph.js" defer></script>
+  <script src="/static/benchmarks.js" defer></script>
+  <script src="/static/demos.js" defer></script>
+  <script src="/static/advisor-flow.js" defer></script>
+  <script src="/static/advisor.js" defer></script>
   <script src="/static/app.js" defer></script>
 </body>
 </html>

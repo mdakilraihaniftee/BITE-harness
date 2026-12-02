@@ -1,0 +1,39 @@
+# Proof notes and future research gates
+
+## Fixed-obligation affordability
+
+Let $P$ contain already paid identities and $A$ eligible unpaid identities. For every supported world $w$, the contract fixes mandatory identities $M_w$. Charges are nonnegative, irreversible and additive by distinct identity in each budget coordinate $j$. Genuine retries, if any, require separate identities. The compatible support includes every possible residual world under the declared model. Budgets and the required identities are unchanged by the admission decision.
+
+In a world $w$ write $P\cup A\cup M_w=(P\cup M_w)\;\dot\cup\;(A\setminus M_w)$. The cost of the additional term must lie within $B_j-c_j(P\cup M_w)$ for every coordinate. The disjoint sum proves both implications of the affordability test. Any failure names a world and coordinate where already paid plus mandatory work would exceed budget. Success is the least restrictive rule for preserving affordability among eligible batches under these assumptions. Feasibility with failures, alternative routes, guards, deadlines and resources needs its own argument.
+
+An affordable starting state remains affordable after any batch found in every compatible mandatory set, because each union stays unchanged. Conversely, a batch breaking affordability in an initially affordable state contains work outside some compatible mandatory set. This result depends on the identity and fixed-obligation contract.
+
+## Information closure and limits
+
+For Track D, every charged operation completes before the next recovery decision. From a valid observable state, suppose a common finite prefix can execute in legal order with the same commitments in every compatible world. Verify authorization, prerequisites using successful artifacts, applicability, progress and all budget coordinates at each step. Split by the actual observations produced by the prefix. In each resulting class require one strong continuation that works across the whole class with already paid and prefix charges included. Concatenating the common prefix and the observable branch continuation constructs a finite strong policy. This is a sufficient condition for the sequential recovery contract. The measured subclass uses the declared operations named as probes and allows a robust branch policy for observationally equivalent worlds. A monotone fixed set can be ordered greedily when its members have positive disjunctive prerequisites and fixed outcomes. In the supported language there are no separate artifact guards beyond successful prerequisites.
+
+Shared progress can require an adaptive acquisition sequence. The three-operation witness uses budget two, a probe q with prerequisite a or b, and a different required precursor in each world. A common early commitment exhausts one world’s budget before it can acquire its required route. The independent per-world feasible paths exist. The exact strong solver and independent bit-mask enumerator reject the root. Failure to establish the prescribed common prefix is evidence about that prefix class. It is compatible with robust recovery that acquires information through route actions.
+
+## Matching and value of information
+
+In the adopted class, operations may consume only completed applicable and adopted prerequisites allowed by the contract. Timing of completion and survival are observable. The populations used for Track A have invariant duration vectors within each instance, so relative timing supplies no additional hidden outcomes in that population. The separate timing witness retains both event time and completion identity.
+
+If $L_{PI}\le V_{PI}\le U_{PI}$ and $L_{NA}\le V^*_{NA}\le U_{NA}$, then $V_{PI}\le V^*_{NA}$ and the price interval is ($[\max(0,L_{NA}-U_{PI}),U_{NA}-L_{PI}]$). The extra information gives the optimum a larger class with the same physical execution obligations. In this model, the known world can reject branches that cannot apply. Removing those optional actions from an implementing policy preserves feasibility, since required operations form a dependency-closed set and executed costs are nonnegative. A physical probe remains required even when its outcome is known. A private world relaxation that permits extra dependencies is a lower bound. The common-root relaxation and private nonanticipative optimum are lower bounds for the nonanticipative class. They may exceed the matched perfect-information value. Rational equality of $L_{PI}$ and an independently replayed $U_{NA}$ proves zero price. The quantity $J(\pi)-V_{PI}$ decomposes into operational policy gap and information value. This is standard stochastic-programming reasoning.
+
+For the analytical lower bound, completion cannot precede a required critical path, required work divided by workers, or required work in a pool divided by that pool’s capacity. Required charges are incurred once. The maximum of the time relaxations plus charge is valid per world. Average using the declared rational probabilities. A limited per-world search can use this valid fallback. A completed common-root scan uses every feasible simultaneous root action in the broader class and relaxes each continuation separately. Shared-root values are discarded when root enumeration is incomplete.
+
+## Anytime improvement
+
+A robust base continuation supplies an incumbent. Replacing it with a candidate with a fully evaluated, smaller exact continuation value preserves the operational inequality under the same model. Later replacements must satisfy the same conditional inequality at their actual state and use the same fallback when evaluation ends. Finite-horizon induction yields the policy-improvement conclusion. Timing consumption enters a separate evaluation. Sample estimates and changed execution models cannot supply this exact comparison.
+
+## Future observation-adaptive joint scheduling
+
+The two-investigation example has shared budget six. The A probe costs one and takes 100 ms, then low/high continuations cost one/four and take 100 ms. Equiprobable B slow/fast alternatives take 1,000/200 ms and cost one/two. Static fast is unaffordable when A is high. Static slow scores $1000+4.5\lambda$, observation then choice $700+5\lambda$, and hedging $650+5.5\lambda$. The hedged fast route starts at 100 ms in the low world while the paid slow route remains in flight, requiring independent slots. The lower envelope selects hedging for $0\le\lambda<100$, adaptive wait for $100<\lambda<600$, and static slow above 600. The adjacent policies tie at the endpoints. At 250 the scores are 2,125, 1,950 and 2,025 ms-equivalent. Drain can extend beyond answer readiness. Generic contingent search and a competent rollout capture this witness.
+
+For disjoint identities, additive costs and Cartesian-product support, each coordinate’s worst joint sum equals the sum of individual worst costs. Restricted correlated support can lower the joint sum if the local maxima cannot be achieved together. Shared renewable resources, artifacts and alternative fulfillment can create coupling even when support factors. Treat separability as a property of its restricted model.
+
+1. Establish exposure through host-declared workflows or measured concurrent authorized decisions before broad deployment claims.
+2. Compare analytical resource, observation, hedging and artifact witnesses against exact AND–OR search and generic route-aware rollout.
+3. Start with two declarations. Benchmark optimized static allocation, adaptive decomposed allocation and an exact joint reference against ordinary route-aware policy baselines.
+4. Look for practically meaningful headroom across diverse 12–40 operation, 2–4 declaration populations. Investigate specialization only after measuring residual headroom and solver difficulty.
+5. Evaluate additional natural traces only when the relevant interface exposes scheduling choices and authorization is available.

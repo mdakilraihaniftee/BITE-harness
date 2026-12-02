@@ -1,0 +1,94 @@
+# PARSEC-VL downstream benchmark profile derived from configs/agent/qwen3_8b_paper.yaml
+# Eight of the paper's nine capabilities: Image Search (Serper Lens) is withheld because no
+# public image host is reachable from Serper on this machine. Otherwise identical to paper_tools.yaml
+# (the paper's single nine-capability toolset, shared by every benchmark).
+# Differences from the paper preset, all recorded in each suite manifest:
+#  * router on 127.0.0.1:18103 (18101 and 8101 are held by other routers on this host);
+#  * max_context_length 131072, matching the single-GPU Qwen3-VL-8B deployment;
+#  * the Python executor runs in the bubblewrap sandbox (OPENVLHARNESS_PYTHON_SANDBOX=required
+#    is set by the benchmark runner), so generated code cannot read datasets or labels.
+agent_name: MainAgent
+agent_config_version: parsec_benchmark_paper_no_image_search_v1
+agent:
+  model_service: orchestrator
+  max_iterations: 15
+  max_context_length: 131072
+  tool_choice: auto
+  paired_sampling_seed: false
+memory:
+  emit_policy: always
+  modules:
+  - name: image
+  - name: tool_context
+  - name: url
+    webpage_env_update_limit: 20
+capabilities:
+  registries:
+  - paper
+  tools:
+    grounding:
+      backend: sam3_segment
+    text_search:
+      backend: serper_text_search
+    web_visit:
+      backend: serper_webpage_visit
+    ocr:
+      backend: ocr
+    depth:
+      backend: depth_estimation
+    camera_pose:
+      backend: camera_trajectory
+    zoom:
+      backend: zoom_in_image_by_bbox
+    coding:
+      generator: python_coding_agent
+      executor: python_executor_local
+services:
+  client:
+    base_url: http://127.0.0.1:18103
+    timeout_seconds: 600
+    retry: 8
+  server:
+    host: 127.0.0.1
+    port: 18103
+    registration: configured_only
+  tools:
+    sam3_segment:
+      server_url: ${SAM3_SERVER_URL}
+    ocr:
+      server_url: ${OCR_SERVER_URL}
+    # Depth and camera trajectory share one DA3 server.
+    depth_estimation: &da3_server
+      server_url: ${DEPTH_ESTIMATION_SERVER_URL}
+    camera_trajectory: *da3_server
+    serper_text_search:
+      model_service: auxiliary
+    serper_webpage_visit:
+      model_service: auxiliary
+    zoom_in_image_by_bbox: {}
+    python_coding_agent:
+      model_service: orchestrator
+      context: fresh
+    python_executor_local:
+      transport: local
+      timeout_seconds: 30
+  models:
+    orchestrator:
+      alias: qwen3-vl-8b-instruct
+      base: ${MODEL_BASE_URL}
+      key: ${MODEL_API_KEY}
+      max_tokens: 12800
+      temperature: 0.7
+      top_p: 0.8
+      top_k: 20
+      repetition_penalty: 1.0
+      presence_penalty: 1.5
+      return_token_ids: false
+      timeout: 600
+      retry: 8
+    auxiliary:
+      alias: qwen3-vl-8b-instruct
+      base: ${AUXILIARY_MODEL_BASE_URL}
+      key: ${AUXILIARY_MODEL_API_KEY}
+      timeout: 600
+      retry: 2

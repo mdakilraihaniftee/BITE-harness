@@ -1,5 +1,8 @@
 # PARSEC-VL downstream benchmark integration
 
+> **Superseded.** This records the earlier fixture-level pass. The current multi-benchmark
+> integration, with 182 real investigations across 33 benchmarks, is in [BENCHMARKS.md](BENCHMARKS.md).
+
 ## Starting point and coverage
 
 The active checkout was `icaps_27`. Both it and `proj654` pointed to

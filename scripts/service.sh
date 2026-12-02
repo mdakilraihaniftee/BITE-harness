@@ -9,7 +9,7 @@ service="${1:-}"
 if [[ $# -gt 0 ]]; then shift; fi
 case "$service" in
   qwen)
-    export CUDA_VISIBLE_DEVICES="${QWEN_GPUS:-0,1}"
+    export CUDA_VISIBLE_DEVICES="${QWEN_GPUS:-2}"
     export VLLM_WORKER_MULTIPROC_METHOD=spawn
     IFS=, read -ra devices <<< "$CUDA_VISIBLE_DEVICES"
     exec .venvs/vllm/bin/python -m vllm.entrypoints.openai.api_server \
@@ -27,7 +27,7 @@ case "$service" in
     exec bash openvlharness/services/tools/ocr/run_ocr_server.sh "$@"
     ;;
   depth)
-    export CUDA_VISIBLE_DEVICES="${DEPTH_GPUS:-2}"
+    export CUDA_VISIBLE_DEVICES="${DEPTH_GPUS:-3}"
     exec .venvs/da3/bin/python -m uvicorn openvlharness.services.tools.depth_estimation.server:app \
       --host 127.0.0.1 --port 8087 "$@"
     ;;

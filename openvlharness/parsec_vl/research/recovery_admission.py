@@ -192,8 +192,12 @@ class CertificateAdmission:
     def admit(self, paid, support, batch):
         """Return (label, certificates per outcome part)."""
         self.c.queries += 1
-        paid, batch = frozenset(paid), tuple(sorted(batch))
+        paid, support, batch = tuple(paid), tuple(support), tuple(batch)
         m = self.model
+        if (m.state_error(paid, support) or len(set(batch)) != len(batch)
+                or any(type(i) is not int or not 0 <= i < m.n for i in batch)):
+            return "INVALID_INPUT", None
+        paid, batch = frozenset(paid), tuple(sorted(batch))
         if any(not m.legal(i, paid, support) for i in batch) or not m.affordable(paid | set(batch)):
             self.c.proven_inadmissible += 1
             return "PROVEN_INADMISSIBLE", None

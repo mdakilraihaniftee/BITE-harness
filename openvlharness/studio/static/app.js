@@ -209,7 +209,12 @@ async function connect(credential = "") {
   try { state.evaluatorAccess = (await (await api("/api/session", {evaluator: true})).json()).evaluator; } catch { state.evaluatorAccess = false; }
   rememberSession();
   await loadConfiguredArchitecture();
+  if ($("#bench-explorer")?.open) window.StudioBenchmarks.loadCatalog();
+  window.StudioDemos.load();
+  if (state.pendingDemo) { window.StudioDemos.apply(state.pendingDemo); state.pendingDemo = null; }
   if (state.pendingRun) return selectPendingRun(generation);
+  // A run chosen while connecting (explorer, history, run menu) wins over the default.
+  if (state.runId) return;
   if (state.runs.length) return loadRun(state.runs[0].run_id);
   showScope("configured");
   if (!state.configured) setNotice("Connected. This Studio has no readable multi-agent configuration, so a generic preview is shown.", "warning");
@@ -292,8 +297,13 @@ async function loadRun(runId) {
   state.selectedNode = null; state.selectedEdge = null; state.activityCache = null; state.evidenceKey = null;
   state.reference = null; state.referenceKey = null; state.answerCache = null; state.storyCache = null;
   state.selectedStepId = null; state.linkedSteps = new Set(); state.expandedSteps = new Set(); state.traceFilter = null;
+  // A later selection supersedes this load: its response must never overwrite newer state.
+  const generation = (state.loadGeneration = (state.loadGeneration || 0) + 1);
+  state.snapshot = null; state.events = []; state.eventIndex = new Map();
   try {
-    state.snapshot = await (await api(`/api/runs/${encodeURIComponent(runId)}/snapshot`)).json();
+    const snapshot = await (await api(`/api/runs/${encodeURIComponent(runId)}/snapshot`)).json();
+    if (generation !== state.loadGeneration || state.runId !== runId) return;
+    state.snapshot = snapshot;
     setEvents(state.snapshot.events || []);
     state.topology = state.snapshot.topology || null;
     if (state.pendingEvent && state.eventIndex.has(state.pendingEvent)) {
@@ -317,6 +327,7 @@ async function loadRun(runId) {
     fetchReference();
     startStream();
   } catch (error) {
+    if (generation !== state.loadGeneration) return;
     setConnection(error.status === 404 ? "Run unavailable" : "Run failed to load", "failed");
     setNotice(error.status === 404 ? `Run “${runId}” was not found in this Studio's runs directory.` : `Could not load run “${runId}”: ${error.message}`, "error");
     if (error.status === 401) { setConnection("Invalid token", "failed"); }
@@ -459,6 +470,7 @@ function renderNow() {
   renderMemoryTabs(); renderInspector(activity);
   const selected = state.selectedEventId && isVisible(state.selectedEventId) ? state.eventIndex.get(state.selectedEventId) : null;
   renderDetails(selected); renderEvidence(evidenceSelection(selected) || latestEvidenceEvent());
+  window.StudioBenchmarks.renderRun();
   flushPulses();
 }
 
@@ -1142,8 +1154,9 @@ async function renderEvidence(selection) {
   // Load every asset before touching the DOM so a slow response for an
   // earlier selection can never replace the current one.
   let sourceUrl = null; let derivedUrl = null; let derivedError = false;
-  if (sourceId) { try { sourceUrl = await artifactUrl(sourceId); } catch { sourceUrl = null; } }
-  if (ref) { try { derivedUrl = await artifactUrl(ref); } catch { derivedError = true; } }
+  const evidenceRun = state.runId;
+  if (sourceId) { try { sourceUrl = await artifactUrl(sourceId, evidenceRun); } catch { sourceUrl = null; } }
+  if (ref) { try { derivedUrl = await artifactUrl(ref, evidenceRun); } catch { derivedError = true; } }
   if (token !== state.evidenceToken) return;
 
   const stage = $("#image-stage"); const derived = $("#derived-stage"); const facts = $("#evidence-facts");
@@ -1265,16 +1278,27 @@ function mapBox(box, width, height, coordinateSystem, metadata) {
   return x2 > x1 && y2 > y1 ? [x1, y1, x2, y2] : null;
 }
 
-async function artifactUrl(artifactId) {
+async function artifactUrl(artifactId, forRun = state.runId) {
+  // Artifact IDs belong to the run they were read from: never request them under a newer run.
+  if (forRun !== state.runId) throw new Error("Run changed before loading artifact");
   if (state.artifactUrls.has(artifactId)) return state.artifactUrls.get(artifactId);
-  const runId = state.runId;
+  const runId = forRun;
   const response = await api(`/api/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifactId)}`);
   const url = URL.createObjectURL(await response.blob());
   if (runId !== state.runId) { URL.revokeObjectURL(url); throw new Error("Run changed while loading artifact"); }
   state.artifactUrls.set(artifactId, url); return url;
 }
 
-function releaseArtifactUrls() { for (const url of state.artifactUrls.values()) URL.revokeObjectURL(url); state.artifactUrls.clear(); }
+function releaseArtifactUrls() {
+  // Detach images that still reference these URLs first: revoking a URL under a loading
+  // image would surface a spurious "file not found" when switching runs.
+  const urls = new Set(state.artifactUrls.values());
+  for (const img of document.querySelectorAll("img[src^='blob:']")) if (urls.has(img.src)) img.removeAttribute("src");
+  for (const url of urls) URL.revokeObjectURL(url);
+  state.artifactUrls.clear();
+  // Images built from revoked URLs must be rebuilt, not reused.
+  const gallery = document.querySelector("#dataset-images"); if (gallery) gallery.dataset.key = "";
+}
 
 // ---- Memory ------------------------------------------------------------------------
 function renderMemoryTabs() {
@@ -1519,7 +1543,8 @@ async function renderToolAction(inv, selection) {
   // Load every image before touching the DOM (a late response must not replace a newer selection).
   const wanted = [input, ...outputs, root].filter((n) => n?.artifactId).map((n) => n.artifactId);
   const urls = new Map();
-  for (const id of new Set(wanted)) { try { urls.set(id, await artifactUrl(id)); } catch { /* shown as unavailable */ } }
+  const wantedRun = state.runId;
+  for (const id of new Set(wanted)) { try { urls.set(id, await artifactUrl(id, wantedRun)); } catch { /* shown as unavailable */ } }
   if (token !== state.evidenceToken) return;
 
   const isZoom = /zoom|crop/i.test(inv.tool || ""); const det = inv.detections;
@@ -1681,8 +1706,10 @@ function visualThumbs(step) {
 }
 
 async function hydrateThumbs(host) {
+  const thumbRun = state.runId;
   for (const img of host.querySelectorAll("img[data-thumb]")) {
-    try { const url = await artifactUrl(img.dataset.thumb); if (img.isConnected) img.src = url; } catch { /* unavailable */ }
+    if (thumbRun !== state.runId) return;
+    try { const url = await artifactUrl(img.dataset.thumb, thumbRun); if (img.isConnected) img.src = url; } catch { /* unavailable */ }
   }
 }
 
@@ -1802,10 +1829,10 @@ function detectionBoxes(value) {
   if (!Array.isArray(value)) return [];
   const boxes = [];
   for (const candidate of value) {
-    const box = Array.isArray(candidate) ? candidate : candidate?.bbox_2d;
+    const box = Array.isArray(candidate) ? candidate : (candidate?.bbox_2d ?? candidate?.bbox_norm1k);
     if (!Array.isArray(box) || box.length !== 4 || box.some((v) => typeof v !== "number" || !Number.isFinite(v))) continue;
     const bounds = window.StudioGeometry.clipBox(box, 1000, 1000);
-    if (bounds) boxes.push({bounds, label: candidate?.label});
+    if (bounds) boxes.push({bounds, label: candidate?.label ?? candidate?.category_name});
   }
   return boxes;
 }
@@ -1829,35 +1856,8 @@ function datasetOverlay(stage, boxes, kind) {
 }
 
 function renderDatasetImages(task, final, reference) {
-  const panel = $("#dataset-evidence");
-  const host = $("#dataset-images");
-  panel.classList.toggle("hidden", !(task?.image_count > 0));
-  const event = visibleEvents().find((item) => item.event_type === "TASK_RECEIVED");
-  const aliases = state.snapshot?.artifact_aliases || {};
-  const available = new Set(event?.artifact_refs || []);
-  const ids = (task?.images || []).map((image) => [image.alias, aliases[image.alias]]);
-  const prediction = task?.task_type === "boxes" && task.image_count === 1 ? detectionBoxes(final?.value) : [];
-  const annotations = reference?.state === "AVAILABLE" && reference.provenance?.coordinate_frame === "normalized_xyxy_1000"
-    ? detectionBoxes(reference.value) : [];
-  const key = JSON.stringify([state.runId, ids, [...available], prediction, annotations, reference?.provenance?.image_ref]);
-  if (host.dataset.key === key) return;
-  host.dataset.key = key;
-  host.replaceChildren();
-  for (const [alias, id] of ids) {
-    if (!available.has(id)) { host.append(el("p", "muted", `${alias} · local artifact unavailable`)); continue; }
-    const stage = el("div", "dataset-image-stage");
-    const frame = el("figure", "dataset-image");
-    const img = el("img"); img.alt = alias;
-    stage.append(img);
-    if (alias === "input_image_1") datasetOverlay(stage, prediction, "prediction");
-    if (alias === reference?.provenance?.image_ref) datasetOverlay(stage, annotations, "reference");
-    const notes = [alias];
-    if (alias === "input_image_1" && prediction.length) notes.push(`${prediction.length} predicted`);
-    if (alias === reference?.provenance?.image_ref && annotations.length) notes.push(`${annotations.length} reference`);
-    frame.append(stage, el("figcaption", "muted", notes.join(" · ")));
-    host.append(frame);
-    artifactUrl(id).then((url) => { if (img.isConnected) img.src = url; }).catch(() => frame.classList.add("hidden"));
-  }
+  // Ordered multi-image gallery, per-image overlays, and per-image tool evidence (benchmarks.js).
+  window.StudioBenchmarks.renderGallery(task, final, reference);
 }
 
 function renderAnswerStrip(answer) {
@@ -1898,7 +1898,9 @@ function renderAnswerStrip(answer) {
     const result = ref.official_evaluation;
     const scope = result.scope === "subset" ? `${result.rows} of ${result.split_rows} rows` : "full split";
     rows.push(["official evaluation", `${result.status} · ${scope}`]);
-    if (result.metrics) rows.push(["metrics", result.metrics]);
+    if (result.metrics) rows.push(["subset metrics", result.metrics]);
+    if (result.row) rows.push(["this row (diagnostic)", result.row]);
+    if (result.judge_model) rows.push(["judge or extractor", result.judge_model]);
   }
   rows.push(["release policy", "after the run is terminal, evaluator only"]);
   for (const [k, v] of rows) { const row = el("div", "prov-row"); row.append(el("span", "", k.replaceAll("_", " ")), el("span", "", typeof v === "object" ? JSON.stringify(v) : v)); prov.append(row); }
@@ -1920,11 +1922,18 @@ function renderAnswerStrip(answer) {
   const evaluation = ref.state === "AVAILABLE" ? ref.evaluation : null;
   if (final && evaluation && evaluation.valid) {
     evalLabel.className = `eval-label ${evaluation.correct ? "correct" : "incorrect"}`;
-    evalLabel.textContent = evaluation.correct ? "Evaluation: Correct" : evaluation.parse_failed ? "Evaluation: Incorrect (unparseable)" : `Evaluation: Incorrect (|error| ${evaluation.absolute_error})`;
+    evalLabel.textContent = evaluation.correct ? "Evaluation: Correct" : evaluation.parse_failed ? "Evaluation: Incorrect (unparseable)"
+      : evaluation.absolute_error === null || evaluation.absolute_error === undefined ? "Evaluation: Incorrect" : `Evaluation: Incorrect (|error| ${evaluation.absolute_error})`;
     evalLabel.title = `Rule: ${evaluation.rule}; parsed prediction ${evaluation.parsed_prediction ?? "none"}; reference ${evaluation.reference}`;
   } else if (final && ref.official_evaluation) {
-    evalLabel.className = "eval-label";
-    evalLabel.textContent = ref.official_evaluation.status === "EVALUATED" ? "Official evaluation saved" : `Official evaluation ${ref.official_evaluation.status.toLowerCase()}`;
+    const official = ref.official_evaluation; const row = official.row || {};
+    const binary = (v) => typeof v === "boolean" || (typeof v === "number" && (v === 0 || v === 1));
+    const verdict = binary(row.hit) ? row.hit : binary(row.exact_match) ? row.exact_match : binary(row.correct) ? row.correct
+      : binary(row.score) ? row.score : null;
+    evalLabel.className = `eval-label${verdict === null ? "" : Number(verdict) ? " correct" : " incorrect"}`;
+    evalLabel.textContent = official.status !== "EVALUATED" ? `Official evaluation ${official.status.toLowerCase()}`
+      : verdict === null ? "Official subset evaluation saved (see metrics)" : `Official evaluation: ${Number(verdict) ? "Correct" : "Incorrect"}`;
+    evalLabel.title = [official.evaluation_scope_note, official.judge_model ? `judge/extractor: ${official.judge_model}` : "rule-based"].filter(Boolean).join(" · ");
   } else if (final && ref.evaluation_status === "REQUIRES_OFFICIAL_EVALUATION") {
     evalLabel.className = "eval-label";
     evalLabel.textContent = "Official evaluation required";
@@ -1987,8 +1996,10 @@ function planCommand() {
   const env = [`STUDIO_NUM_AGENTS=${p.workers}`, `STUDIO_WORKER_MEMORY=${p.memory}`, `STUDIO_PEER_COMMUNICATION=${p.peer}`,
     `STUDIO_EXECUTION_MODE=${p.mode}`, `STUDIO_ESTIMATE_UPDATES=${p.estimates}`];
   if ($("#plan-target").value === "fixture") return `${env.join(" ")} \\\n  ./scripts/run_studio_demo.sh`;
-  const row = Math.max(0, Number($("#plan-row").value) || 0);
-  return `${env.join(" ")} \\\n  ./scripts/run_studio_dataset_task.sh FSC147_val ${row}`;
+  const chosen = window.StudioBenchmarks.selection();
+  const dataset = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(chosen.dataset || "") ? chosen.dataset : "FSC147_val";
+  const row = Math.max(0, Math.floor(Number($("#plan-row").value) || 0));
+  return `${env.join(" ")} \\\n  ./scripts/run_studio_dataset_task.sh ${dataset} ${row}`;
 }
 
 function renderPlan() {
@@ -2234,8 +2245,12 @@ async function bootstrapFragment() {
   const token = params.get("token"); const ticket = params.get("ticket");
   state.pendingRun = params.get("run");
   state.pendingEvent = params.get("event");
-  // Remove credentials from the address bar and history immediately; keep only the run.
-  history.replaceState(null, "", `${location.pathname}${location.search}${state.pendingRun ? `#${new URLSearchParams({run: state.pendingRun})}` : ""}`);
+  // Advisor-demonstration view parameters (no credentials) survive the address-bar cleanup.
+  const demoView = Object.fromEntries(["demo", "kind", "compare", "method", "section", "view", "play", "tab", "session", "mode"].filter((k) => params.get(k)).map((k) => [k, params.get(k)]));
+  state.pendingDemo = Object.keys(demoView).length ? demoView : null;
+  // Remove credentials from the address bar and history immediately; keep only the run and view.
+  const kept = new URLSearchParams({...(state.pendingRun ? {run: state.pendingRun} : {}), ...demoView});
+  history.replaceState(null, "", `${location.pathname}${location.search}${[...kept].length ? `#${kept}` : ""}`);
   showScope("preview");
   setConnection("Not connected", "idle");
   if (!(await checkBackend())) return;
@@ -2357,12 +2372,14 @@ window.setInterval(updateElapsed, 1000);
 setupTheme();
 setupGraph();
 setupPlanner();
+window.StudioBenchmarks.setup();
 bootstrapFragment();
 // Opening another Studio link in an already-open tab changes only the #fragment (no page
 // load), so react to it: a new ticket, token, or run in the fragment is applied here.
 window.addEventListener("hashchange", () => {
   const params = new URLSearchParams(location.hash.slice(1));
   if (params.has("ticket") || params.has("token") || (params.get("run") && params.get("run") !== state.runId)) bootstrapFragment();
+  else if (params.get("demo") || params.get("section") || params.get("view")) window.StudioDemos.apply(Object.fromEntries(params));
 });
 // New runs appear in the run menu on their own while this page is open and signed in.
 window.setInterval(() => {

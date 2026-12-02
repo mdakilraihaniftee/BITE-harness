@@ -174,26 +174,27 @@ def proposal_dataset(instance, *, stronger_seconds=0.045, limits=None):
 # ------------------------------------------------------- trajectory-level runs
 
 
+def trajectory_batch(ref, state, ready, name, gamma=None):
+    """Run the actual trajectory admission logic on a declared offer set."""
+    mandatory = [i for i in ready if ref.activation(i, state) is True]
+    batch = []
+    for i in (*mandatory, *(i for i in ready if i not in mandatory)):
+        proposal = (*batch, i)
+        if not ref.fits(state, proposal):
+            continue
+        if ref.activation(i, state) is None:
+            admitted, _ = classify(ref, state, tuple(sorted(proposal)),
+                                   gammas=(gamma,) if gamma is not None else ())
+            if not admitted[name]:
+                continue
+        batch.append(i)
+    return tuple(sorted(batch))
+
+
 def greedy(ref, rule, gamma=None):
     """Hold ranking constant (mandatory first, then index order) and vary admission only."""
     name = rule if gamma is None else f"risk_{gamma:g}"
-
-    def decide(state):
-        ready = ref.ready(state)
-        mandatory = [i for i in ready if ref.activation(i, state) is True]
-        batch = []
-        for i in (*mandatory, *(i for i in ready if i not in mandatory)):
-            proposal = (*batch, i)
-            if not ref.fits(state, proposal):
-                continue
-            if ref.activation(i, state) is None:
-                admitted, _ = classify(ref, state, tuple(sorted(proposal)),
-                                       gammas=(gamma,) if gamma is not None else ())
-                if not admitted[name]:
-                    continue
-            batch.append(i)
-        return tuple(sorted(batch))
-    return decide
+    return lambda state: trajectory_batch(ref, state, ref.ready(state), name, gamma)
 
 
 def trajectories(instance, gammas=GAMMAS):

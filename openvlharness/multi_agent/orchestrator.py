@@ -965,7 +965,8 @@ class MultiAgentOrchestrator:
                 contract = ""
                 if public_task:
                     contract = "Follow the benchmark's requested answer format exactly in the answer tags. "
-                    if public_task.get("task_type") in {"boxes", "masks"}:
+                    if public_task.get("answer_format") in {"bounding_boxes", "category_labeled_boxes", "masks"} \
+                            or public_task.get("task_type") in {"boxes", "masks"}:
                         contract += "Preserve the requested JSON structure, using the benchmark's image and coordinate frame. "
                 final = self.coordinator.synthesize(original_task, results, output_contract=contract)
                 self.estimates.finalize(

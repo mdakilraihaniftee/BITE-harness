@@ -186,12 +186,13 @@ def _design(instance):
     overlap = [len(set(a) & set(b)) / len(set(a) | set(b)) if set(a) | set(b) else 1
                for i, a in enumerate(ref.required) for b in ref.required[i + 1:]]
     nominal = instance.scenarios[0].durations
+    speculative_durations = [nominal[i] for i, op in enumerate(ref.ops) if op.speculative]
     return {"worlds": len(instance.scenarios), "operations": len(instance.operations), "actors": len(instance.actor_budgets),
             "root_ready": len(ref.ready(ref.initial())), "budgets": ref.budgets, "max_obligations": maximum,
             "global_tightness": maximum[0] / ref.budgets[0], "capacities": instance.capacities,
             "workers": instance.workers, "guards": len(guards), "mean_required_jaccard": mean(overlap) if overlap else None,
             "early_to_optional_duration": min(nominal[i] for i in guards) /
-            median(nominal[i] for i, op in enumerate(ref.ops) if op.speculative) if guards else None}
+            median(speculative_durations) if guards and speculative_durations else None}
 
 
 def evaluate(instance, tier, config):

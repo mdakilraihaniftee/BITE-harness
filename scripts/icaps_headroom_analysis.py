@@ -141,7 +141,7 @@ def lower_bound(bound, archive_row):
     adopted = None
     for label in ("private", "adopted"):
         ext = bound.get(f"{label}_extended")
-        if ext and ext.get("objective") is not None:
+        if ext and ext.get("status") in ("EXACT", "ARCHIVED_EXACT") and ext.get("objective") is not None:
             candidates.append((Fraction(ext["objective"]), f"{label}_exact"))
             if label == "adopted":
                 adopted = Fraction(ext["objective"])
@@ -156,19 +156,23 @@ def lower_bound(bound, archive_row):
     return value, source, fallback, adopted
 
 
-def upper_bound(archive_row, offline):
+def upper_bound(archive_row, offline, adopted_exact=None):
     candidates = []
     for p in ONLINE:
         row = archive_row["rows"].get(p)
-        if ok(row):
-            candidates.append((Fraction(row["objective_fraction"]) if row.get("objective_fraction")
-                               else Fraction(row["objective_ms"]), p))
+        if ok(row) and row.get("status") == "EVALUATED" and row.get("objective_fraction"):
+            candidates.append((Fraction(row["objective_fraction"]), p))
     for p, row in (offline or {}).items():
-        if row.get("objective") is not None:
+        if p in ("one_step_generous", "two_step") and row.get("status") == "EVALUATED" and row.get("objective") is not None:
             candidates.append((Fraction(row["objective"]), p))
     adopted = archive_row["rows"].get("adopted")
-    if adopted and adopted.get("status") == "EXACT":
-        candidates.append((Fraction(adopted["objective_fraction"]), "adopted_exact"))
+    if adopted and adopted.get("status") == "EXACT" and adopted.get("completion") == 1:
+        archived_exact = Fraction(adopted["objective_fraction"])
+        if adopted_exact is not None and archived_exact != adopted_exact:
+            raise ValueError("Archived and extended adopted optima disagree")
+        adopted_exact = archived_exact
+    if adopted_exact is not None:
+        candidates.append((adopted_exact, "adopted_exact"))
     return min(candidates, key=lambda c: c[0])
 
 
@@ -192,7 +196,7 @@ def headroom(population, archive, bounds, offline, *, meaningful):
         b = bounds.get(name)
         o = offline.get(name, {}).get("rows", {})
         low, source, fallback, adopted = lower_bound(b, rec if population == "heldout" else None)
-        up, up_source = upper_bound(rec, o)
+        up, up_source = upper_bound(rec, o, adopted)
         adopted_limited = adopted is None
         if adopted is not None and up < adopted - Fraction(1, 10**6):
             violations.append((name, "upper below exact optimum"))

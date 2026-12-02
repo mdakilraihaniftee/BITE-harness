@@ -1,0 +1,5 @@
+# Budgeted gated-tail research protocol
+
+This is an offline CPU study. The existing physical single-reveal model and Attempt 1 artifacts are retained. The decision unit is the base graph. Dependency variants, parameter reruns and timing repetitions are paired observations. The protocols and instance manifests define the analysis population prospectively. Unresolved optimizer results retain valid intervals and remain unresolved. All exact comparisons use rational arithmetic.
+
+We first establish structural and generic agreement on independent physical witnesses. Then we run the frozen six-family suite and a separate prospectively constructed binding-budget stress cohort, with dynamic event-reference limits and independently verified capacity controls. Scaling uses matched thread counts, balanced order, fixed per-call caps for potentially expensive searches and separate timings for construction, solving and verification. The workflow cohort is offline and explicitly declared. Synthetic durations and actions are identified as such.

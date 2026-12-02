@@ -72,7 +72,8 @@ def sequence(instance, seed, *, steps=STEPS):
         if all(m.satisfied(w, paid) for w in support):
             break
         for batch in _proposals(m, paid, support, rng):
-            row = {"step": step, "batch": list(batch), "paid": len(paid), "support": len(support)}
+            row = {"step": step, "batch": list(batch), "paid": len(paid), "support": len(support),
+                   "paid_ids": sorted(paid), "support_ids": list(support)}
             began = perf_counter()
             truth, truth_certs = exact.admissible(paid, support, batch)
             row["fresh_ms"] = 1000 * (perf_counter() - began)

@@ -63,6 +63,11 @@ def create_app(
         Path(reference_dir).resolve() if reference_dir else root / ".references",
         dataset_loader=dataset_loader,
     )
+    from .benchmarks import BenchmarkIndex
+    from .demos import DemoIndex
+
+    benchmark_index = BenchmarkIndex(root, dataset_loader=dataset_loader)
+    demo_index = DemoIndex(root)
     tickets: dict[str, tuple[float, tuple[str, ...]]] = {}
     tickets_lock = threading.Lock()
     static = Path(__file__).with_name("static")
@@ -223,13 +228,83 @@ def create_app(
 
     @app.get("/api/datasets/{dataset}/preview", dependencies=[Depends(authorize)])
     def dataset_preview(dataset: str, row: int = Query(0, ge=0), index: str | None = None):
-        from evaluation_kit.dataset.parsec import load_local_dataset, public_preview
+        from evaluation_kit.dataset.parsec import public_preview
+
+        from evaluation_kit.dataset.parsec import benchmark
 
         try:
-            loaded = (dataset_loader or load_local_dataset)(dataset)
+            benchmark(dataset)
+            loaded = benchmark_index.dataset(dataset)
             return public_preview(loaded, dataset, row, index)
         except (OSError, TypeError, KeyError, ValueError, AssertionError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/benchmarks", dependencies=[Depends(authorize)])
+    def benchmarks():
+        """Catalog grouped by tier/domain with label-free suite progress (no downloads)."""
+        return benchmark_index.benchmarks()
+
+    @app.get("/api/benchmarks/{dataset}/examples", dependencies=[Depends(authorize)])
+    def benchmark_examples(dataset: str):
+        from evaluation_kit.dataset.parsec import benchmark
+
+        try:
+            benchmark(dataset)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return benchmark_index.examples(dataset)
+
+    def _strip_evaluations(value, evaluator: bool):
+        """Evaluation outcomes reveal references; only evaluator sessions receive them."""
+        if evaluator:
+            return value
+        if isinstance(value, dict):
+            return {k: _strip_evaluations(v, evaluator) for k, v in value.items() if k not in ("evaluation", "correct")}
+        if isinstance(value, list):
+            return [_strip_evaluations(item, evaluator) for item in value]
+        return value
+
+    @app.get("/api/demos", dependencies=[Depends(authorize)])
+    def demos(
+        request: Request,
+        x_studio_evaluator_token: Annotated[str | None, Header()] = None,
+    ):
+        manifest = demo_index.manifest()
+        if manifest is None:
+            return {"available": False}
+        return {"available": True, "manifest": _strip_evaluations(manifest, is_evaluator(x_studio_evaluator_token, request))}
+
+    @app.get("/api/demos/sessions", dependencies=[Depends(authorize)])
+    def demo_sessions(
+        request: Request,
+        x_studio_evaluator_token: Annotated[str | None, Header()] = None,
+    ):
+        return {"sessions": _strip_evaluations(demo_index.sessions(), is_evaluator(x_studio_evaluator_token, request))}
+
+    @app.get("/api/demos/timelines", dependencies=[Depends(authorize)])
+    def demo_timelines(
+        request: Request,
+        runs: str = Query(..., max_length=2000),
+        x_studio_evaluator_token: Annotated[str | None, Header()] = None,
+    ):
+        evaluator = is_evaluator(x_studio_evaluator_token, request)
+        ids = [r for r in runs.split(",") if r][:6]
+        result = []
+        for run_id in ids:
+            try:
+                timeline = demo_index.timeline(run_id)
+            except (KeyError, ValueError, OSError) as exc:
+                raise HTTPException(status_code=404, detail="Unknown run") from exc
+            if evaluator:
+                status = references.status(root, run_id, evaluator=True)
+                timeline = {**timeline, "evaluation": {key: status.get(key) for key in (
+                    "state", "value", "evaluation", "official_evaluation") if status.get(key) is not None}}
+            result.append(timeline)
+        return {"timelines": result, "evaluator": evaluator}
+
+    @app.get("/api/coverage", dependencies=[Depends(authorize)])
+    def coverage():
+        return benchmark_index.coverage()
 
     @app.get("/api/runs", dependencies=[Depends(authorize)])
     async def runs():

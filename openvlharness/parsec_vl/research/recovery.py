@@ -68,8 +68,12 @@ class RInstance:
         n = len(self.ops)
         if not self.ops or not self.worlds:
             raise ValueError("Nonempty operations and worlds required")
+        if len({op.name for op in self.ops}) != n:
+            raise ValueError("Operation names must be unique")
+        if any(b < 0 for b in (self.budget, *self.actor_budgets)):
+            raise ValueError("Budgets must be nonnegative")
         for op in self.ops:
-            if op.cost < 0 or not 0 <= op.actor < len(self.actor_budgets):
+            if op.cost < 0 or op.duration < 0 or not 0 <= op.actor < len(self.actor_budgets):
                 raise ValueError("Invalid operation cost or actor")
             if not op.requires_any or any(not 0 <= d < n for alt in op.requires_any for d in alt):
                 raise ValueError("Invalid prerequisite structure")
@@ -124,6 +128,30 @@ class Model:
 
     def root_support(self):
         return tuple(range(len(self.inst.worlds)))
+
+    def state_error(self, paid, support, *, known_world=False):
+        """Validate a completed paid state under the declared observation contract."""
+        if len(set(paid)) != len(paid) or any(type(i) is not int or not 0 <= i < self.n for i in paid):
+            return "invalid or repeated paid operation"
+        if (not support or len(set(support)) != len(support)
+                or any(type(w) is not int or not 0 <= w < len(self.inst.worlds) for w in support)):
+            return "invalid or empty support"
+        if not self.affordable(paid):
+            return "initial paid budget exceeded"
+        outcomes = self.inst.worlds[support[0]].outcomes
+        compatible = {w for w, world in enumerate(self.inst.worlds)
+                      if all(world.outcomes[i] == outcomes[i] for i in paid)}
+        if (known_world and len(support) != 1) or (not known_world and compatible != set(support)):
+            return "support does not match observed paid outcomes"
+        # Replay a topological ordering of the paid subgraph with the
+        # prerequisites' actual successful outcomes.
+        done = set()
+        while len(done) < len(paid):
+            ready = {i for i in paid if self.legal(i, done, support)}
+            if not ready:
+                return "paid prerequisites were never satisfied"
+            done.update(ready)
+        return None
 
 
 # --------------------------------------------------------------- exact AND-OR
@@ -187,19 +215,26 @@ class Exact:
     def solve(self, paid=frozenset(), support=None):
         """Return (status, certificate or None)."""
         support = self.m.root_support() if support is None else tuple(support)
+        return self._solve(tuple(paid), support, known_world=False)
+
+    def _solve(self, paid, support, *, known_world):
+        if self.m.state_error(paid, support, known_world=known_world):
+            return "INVALID_INPUT", None
+        support = tuple(sorted(support))
+        paid = frozenset(paid)
         if not self.persistent:
             self.memo = {}
         self._query_states = 0
         began = perf_counter()
         try:
-            value = self.viable(frozenset(paid), support, began + self.timeout)
+            value = self.viable(paid, support, began + self.timeout)
         except Limit:
             self.stats.seconds += perf_counter() - began
             return "LIMIT", None
         self.stats.seconds += perf_counter() - began
         if value is None:
             return "INFEASIBLE", None
-        return "FEASIBLE", self.extract(frozenset(paid), support)
+        return "FEASIBLE", self.extract(paid, support)
 
     def extract(self, paid, support):
         decision = self.memo[(paid, support)]
@@ -212,19 +247,26 @@ class Exact:
 
     def admissible(self, paid, support, batch):
         """Exact three-valued label for dispatching ``batch`` now."""
+        paid, support, batch = tuple(paid), tuple(support), tuple(batch)
+        if (self.m.state_error(paid, support) or len(set(batch)) != len(batch)
+                or any(type(i) is not int or not 0 <= i < self.m.n for i in batch)):
+            return "INVALID_INPUT", None
         paid, batch = frozenset(paid), tuple(sorted(batch))
         if any(not self.m.legal(i, paid, support) for i in batch) or not self.m.affordable(paid | set(batch)):
             return "PROVEN_INADMISSIBLE", None
         parts = self.m.split(support, batch)
         certs = {}
+        limited = False
         for key, part in parts.items():
             status, cert = self.solve(paid | set(batch), part)
             if status == "LIMIT":
-                return "NOT_CERTIFIED", None
+                limited = True
             if status == "INFEASIBLE":
                 return "PROVEN_INADMISSIBLE", None
+            if status == "INVALID_INPUT":
+                return "INVALID_INPUT", None
             certs["|".join(key)] = cert
-        return "CERTIFIED_ADMISSIBLE", certs
+        return ("NOT_CERTIFIED", None) if limited else ("CERTIFIED_ADMISSIBLE", certs)
 
 
 # ------------------------------------------------------ independent checks
@@ -244,6 +286,12 @@ def verify(instance, paid, support, cert, *, max_depth=None):
     n = len(ops)
     budgets = (instance.budget, *instance.actor_budgets)
     max_depth = n if max_depth is None else max_depth
+    paid, support = tuple(paid), tuple(support)
+    invalid = Model(instance).state_error(paid, support)
+    if invalid:
+        return False, invalid, 0, 0
+    if not isinstance(cert, dict):
+        return False, "invalid certificate", 0, 0
 
     def spend(ids):
         per = [0] * len(instance.actor_budgets)
@@ -340,11 +388,16 @@ def enumerate_viable(instance, paid=frozenset(), support=None):
 def per_world_affordable(instance, paid=frozenset(), support=None, **limits):
     """Independent per-world (clairvoyant) feasibility: a relaxation, not a certificate."""
     solver = Exact(instance, **limits)
-    support = Model(instance).root_support() if support is None else support
+    support = solver.m.root_support() if support is None else tuple(support)
+    paid = tuple(paid)
+    if not support or len(set(support)) != len(support):
+        return "INVALID_INPUT", {}
     labels = {}
     for w in support:
-        status, _ = solver.solve(paid, (w,))
+        status, _ = solver._solve(paid, (w,), known_world=True)
         labels[w] = status
+    if any(v == "INVALID_INPUT" for v in labels.values()):
+        return "INVALID_INPUT", labels
     if all(v == "FEASIBLE" for v in labels.values()):
         return "FEASIBLE", labels
     if any(v == "INFEASIBLE" for v in labels.values()):
@@ -403,7 +456,7 @@ def d1_certificate(instance, paid, support, reveal, **limits):
     for w in support:
         status, cert = Exact(instance, **limits).solve(frozenset(have), (w,))
         if status != "FEASIBLE":
-            return "NO_WITNESS", None
+            return ("UNKNOWN" if status == "LIMIT" else "NO_WITNESS"), None
         witnesses[w] = cert
 
     def build(position, members, current):
@@ -440,6 +493,8 @@ class Operational:
         self.memo = {}
         self.deadline = None
         self.max_states = max_states
+        if cost_weight < 0:
+            raise ValueError("Cost weight must be nonnegative")
 
     def step(self, i):
         op = self.m.inst.ops[i]
@@ -448,17 +503,21 @@ class Operational:
     def weight(self, support):
         return sum(self.m.inst.worlds[w].weight for w in support)
 
-    def candidates(self, paid, support):
-        out = []
+    def candidate_statuses(self, paid, support):
         for i in range(self.m.n):
             if self.allowed is not None and i not in self.allowed:
                 continue
             if not self.m.legal(i, paid, support) or not self.m.affordable(paid | {i}):
                 continue
-            parts = self.m.split(support, (i,)).values()
-            if all(self.viability.solve(paid | {i}, part)[0] == "FEASIBLE" for part in parts):
-                out.append(i)
-        return out
+            statuses = {self.viability.solve(paid | {i}, part)[0]
+                        for part in self.m.split(support, (i,)).values()}
+            if "INVALID_INPUT" in statuses:
+                raise ValueError("Invalid internally generated recovery state")
+            if "INFEASIBLE" not in statuses:
+                yield i, statuses == {"FEASIBLE"}
+
+    def candidates(self, paid, support):
+        return [i for i, certified in self.candidate_statuses(paid, support) if certified]
 
     def value(self, paid, support):
         key = (paid, support)
@@ -471,40 +530,63 @@ class Operational:
             return self.memo[key]
         best = (None, None)
         total = self.weight(support)
-        for i in self.candidates(paid, support):
+        unresolved = []
+        for i, certified in self.candidate_statuses(paid, support):
+            if not certified:
+                unresolved.append(self.step(i))
+                continue
             v = self.step(i)
-            for part in self.m.split(support, (i,)).values():
-                sub, _ = self.value(paid | {i}, part)
-                if sub is None:
-                    v = None
-                    break
-                v += self.weight(part) / total * sub
+            lower = v
+            try:
+                for part in self.m.split(support, (i,)).values():
+                    sub, _ = self.value(paid | {i}, part)
+                    if sub is None:
+                        v = None
+                        break
+                    v += self.weight(part) / total * sub
+            except Limit:
+                unresolved.append(lower)
+                continue
             if v is not None and (best[0] is None or v < best[0]):
                 best = (v, i)
+        if unresolved and (best[0] is None or min(unresolved) < best[0]):
+            raise Limit
         self.memo[key] = best
         return best
 
     def optimum(self, paid=frozenset(), support=None):
         support = self.m.root_support() if support is None else tuple(support)
+        paid = tuple(paid)
+        if self.m.state_error(paid, support):
+            return None, "INVALID_INPUT"
         self.deadline = perf_counter() + self.viability.timeout
         try:
-            return self.value(frozenset(paid), support)[0], "EXACT"
+            value = self.value(frozenset(paid), tuple(sorted(support)))[0]
+            return (None, "INFEASIBLE") if value is None else (value, "EXACT")
         except Limit:
             return None, "LIMIT"
 
     def evaluate(self, policy, paid=frozenset(), support=None):
         """Exact expected objective of a nonanticipative policy(paid, support) -> op."""
         support = self.m.root_support() if support is None else tuple(support)
-        paid = frozenset(paid)
+        paid = tuple(paid)
+        if self.m.state_error(paid, support):
+            raise ValueError("Invalid operational evaluation state")
+        return self._evaluate(policy, frozenset(paid), tuple(sorted(support)))
+
+    def _evaluate(self, policy, paid, support):
         if all(self.m.satisfied(w, paid) for w in support):
             return 0.0
         i = policy(paid, support)
         if i is None:
             return None
+        if (type(i) is not int or not 0 <= i < self.m.n or not self.m.legal(i, paid, support)
+                or not self.m.affordable(paid | {i}) or (self.allowed is not None and i not in self.allowed)):
+            raise ValueError("Illegal operational policy dispatch")
         total = self.weight(support)
         v = self.step(i)
         for part in self.m.split(support, (i,)).values():
-            sub = self.evaluate(policy, paid | {i}, part)
+            sub = self._evaluate(policy, paid | {i}, part)
             if sub is None:
                 return None
             v += self.weight(part) / total * sub
