@@ -1,0 +1,19 @@
+{
+  "schema": 3,
+  "seed": 371204,
+  "scaling_seed": 312047,
+  "development_seed": 832172,
+  "workers": 6,
+  "solver_threads": 1,
+  "integer_version": "9.14.6206",
+  "cp_seconds": 2,
+  "flex_seconds": 0.7,
+  "flex_states": 32000,
+  "exhaustive_states": 450000,
+  "scaling_repetitions": 2,
+  "pairwise_cells": 8000000,
+  "cp_cells": 40000,
+  "memory_max_worlds": 512,
+  "falsification_trials": 576,
+  "wall_timeout_seconds": 3600
+}

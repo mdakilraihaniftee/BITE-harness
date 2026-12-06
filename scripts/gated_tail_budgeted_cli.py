@@ -47,8 +47,10 @@ def main(argv=None):
             result = solve_budgeted(model,args.semantics,method=args.method)
         if "objective" in result:
             p = prepare(model,args.semantics)
-            result["physical_and_root_cut_certificate"]=verify(model,args.semantics,result,p.loose,include=True)
-            result["certificate_verified"]=True
+            evidence=verify(model,args.semantics,result,p.loose,include=True,require_proof=False)
+            result["physical_and_root_cut_certificate"]=evidence
+            result["certificate_verified"]=evidence["verification_status"] in {
+                "OPTIMALITY_PROVED","OPTIMALITY_INDEPENDENTLY_CONFIRMED"}
         (args.out/"solution.json").write_text(canonical_json(result)+"\n")
     elif action in ("audit","verify","exhibits","package"):
         if action=="audit":

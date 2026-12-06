@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "seed": 6120577,
+  "development_seed": 72513,
+  "workers": 6,
+  "solver_threads": 1,
+  "heldout_bases": 192,
+  "development_bases": 48,
+  "tiny_bases": 120,
+  "optional_bases": 80,
+  "analytical_bases": 28,
+  "scaling_bases": 15,
+  "cp_seconds": 0.25,
+  "tiny_cp_seconds": 1.0,
+  "historical_exact_seconds": 0.16,
+  "max_wall_seconds": 3600,
+  "isolation": "No GPU or live service. Historical benchmark retrospective. Fresh IDs fixed before outcome collection.",
+  "evaluation": {
+    "primary": "Lower bound improvement over max of normalized and exact/bounded perfect capacity; gap and certified upper comparisons on same IDs",
+    "alternatives": "Stage-time variations, pure deterministic capacity, static affordability and independent physical reference",
+    "policies": [
+      "protected",
+      "mandatory",
+      "critical",
+      "latest",
+      "informed"
+    ],
+    "cost_model": "Original global and actor charge. Fresh vector overlap retained. All probability interventions preserve world support.",
+    "statistics": "Paired differences, full dispositions, empirical quantiles and seeded bootstrap median interval. No production inference."
+  },
+  "pilot_seed": 6120519,
+  "frozen_scopes": {
+    "external": "official J30 SM one from each of 48 groups",
+    "independent": "tiny exact CP, dedicated timed heldout CP, bounded flexible SMT and stratified original event-tree search",
+    "shared_interval": "first 12 distinct original earliest finish anchors within 32 operations and 8 worlds"
+  }
+}

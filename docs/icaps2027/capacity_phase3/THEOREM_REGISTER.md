@@ -1,0 +1,31 @@
+# Theorem register (Additional Phase 3)
+
+Generated from `theorem-register.json` by `scripts/capacity3_manifests.py`; edit the script, not this file.
+
+Status vocabulary: THEOREM (complete written proof), PROPOSITION (complete proof, narrower), BOUNDED_VERIFICATION, CONJECTURE, REFUTED, COUNTEREXAMPLE. **No result has had independent human mathematical review.**
+
+| id | statement | status | scope | proof | independent evidence | prior art / novelty |
+|---|---|---|---|---|---|---|
+| T3.1 | Resource-order deduction: if i, j are PRESENT in w, LATEST(w,i) <= q_i, EARLIEST(w,j) >= e_j and some pool has a_ir + a_jr > k_r, then q_i < e_j + p_w(j) (<= when the earliest fact is strict) implies that every original policy meeting D completes i before j starts in w (ORDER), with ORDER_EARLIEST, ORDER_LATEST and ORDER_CYCLE consequences | THEOREM | A1-A7 | RESOURCE_ORDER_PROOF.md | checker re-derivation; regression tests (valid and invalid order) | ESTABLISHED (detectable precedence; Vilim 2004; BLN 2001) |
+| T3.2 | Conditioned separation: for every original policy meeting D, the first distinction time of w and v is at least min over distinguishing backbone observations h of max(E_wh, E_vh) + min(p_w(h), p_v(h)), strict when every chosen earliest fact is strict; +infinity when no backbone observation distinguishes (permanent indistinguishability) | THEOREM | A1-A5 | CONDITIONED_SEPARATION_PROOF.md | checker; W01 1->3; symbolic V-sep (bounded) | SPECIALIZATION of conditional-temporal reasoning; capacity coupling not found |
+| T3.3 | Progressive closure SEP(w,v) >= min(SEP(w,u), SEP(u,v)) | THEOREM | A1-A5 | CONDITIONED_SEPARATION_PROOF.md#4 | checker | ELEMENTARY (ultrametric property of first-difference times) |
+| T3.4 | Resource-induced acquisition forcing: if PRESENT(v,o), LATEST(v,o) <= x and SEP(w,v) >= d with x < d (x <= d when the separation fact is strict), then every original policy meeting D executes o in w no later than x; if o is illegal in w, no policy meets D | THEOREM | A1-A6 | ACQUISITION_FORCING_PROOF.md | fixed-deadline charge reference (W01: K forced in B at (3,4)); checker; regression | NONE FOUND (targeted search) |
+| T3.5 | Soundness of iterated information-capacity propagation (inductive invariant; acyclic proof DAG) | THEOREM | A1-A7 | INFORMATION_CAPACITY_FEEDBACK.md | circular-deduction corruption rejected; 0 cut INVALID verdicts | framework standard (constraint propagation) |
+| T3.6 | Finite convergence of level-E iteration on rational data | PROPOSITION | A1 | INFORMATION_CAPACITY_FEEDBACK.md#4 | max observed rounds 6 < cap 20 | standard lattice argument |
+| T3.7 | Parametric deadline-acquisition implications and deadline-charge conflicts over the certified interval [0,hi) of a proof cone | THEOREM | A1-A6 | JOINT_DEADLINE_CHARGE_THEORY.md | semantic cut validation (0 INVALID); strict-boundary regression | NONE FOUND as a class (combines logic-based Benders/nogood style with information semantics) |
+| T3.8 | The Phase 3 expected master with valid floors, conflicts and implications is a lower bound on the original expected optimum (X7, X8, X9 <= OPT) | THEOREM | A1-A6 | EXPECTED_COUPLING_RELAXATION.md | 0 violations against exact optima in all populations | NONE FOUND (expected bounds from world-subset deadline-charge cuts) |
+| T3.9 | Restricted-support scenario-group packing (X10 <= OPT), baseline-subtracted form | THEOREM | A1, A6, A9 | SCENARIO_GROUP_BOUNDS.md | normalization and double-count regressions | SPECIALIZATION of known scenario-grouping bounds (Sandikci et al. 2013; Ryan et al. 2020) |
+| T3.10 | Three-operation witness W01: X6 = 6 < OPT = 19/3 and LD = LE = 19/3 | THEOREM (analytical) | W01 | ANALYTICAL_WITNESSES.md | exact reference; replayed policies; regression | new witness |
+| T3.11 | lambda-transition of W01 at lambda = 1/2 (closed-form OPT(lambda)) | THEOREM (analytical) | W01 | ANALYTICAL_WITNESSES.md#2 | lambda sweep 10/10 agree with closed form | new witness |
+| T3.12 | Certificate soundness of capacity_conditioned_check relative to T3.1-T3.7 | THEOREM (relative) | A1-A7 | CERTIFICATE_SOUNDNESS.md | 88/88 corruptions detected | certificate format new; method standard |
+| T3.13 | Polynomial cost per propagation round; pseudo-polynomial round bound | PROPOSITION | A1 | COMPLEXITY.md | scaling population | standard |
+| N3.1 | Observation delay does not imply additional acquisition (W02) | COUNTEREXAMPLE | W02 | ANALYTICAL_WITNESSES.md | exact reference | - |
+| N3.2 | Deadline-only pair coupling misses the charge coupling (W24) | COUNTEREXAMPLE | W24 | ANALYTICAL_WITNESSES.md | exact reference | - |
+| N3.3 | Strict local-event dispatch: optional zero-charge identities create dispatch epochs (W22) | COUNTEREXAMPLE | W22 | PHASE2_CORRECTNESS_REPAIRS.md (C-3) | verified policy 11 vs claimed 12 | - |
+| N3.4 | Nonpreemptive packing obstruction not captured by acquisition reasoning (W25) | COUNTEREXAMPLE | W25 | ANALYTICAL_WITNESSES.md | exact reference | - |
+| N3.5 | Ambiguous resource order: no single deduction certifies the forced purchase (W23/W23b) | COUNTEREXAMPLE | W23, W23b | ANALYTICAL_WITNESSES.md | exact reference | - |
+| O3.1 | LE is exact for the expected relaxation hierarchy | REFUTED | - | GAP_DIAGNOSIS.md | W18 needs E; W23 needs groups; 7 substantive gaps unchanged | - |
+| V3.* | Symbolic falsification checks of T3.2/T3.4/T3.7 and the group arithmetic on bounded structures | BOUNDED_VERIFICATION | A8 | PARAMETER_SYMBOLIC_VERIFICATION.md | 199 UNSAT, 17 vacuous, 0 SAT on 24 structures; V19 UNSAT for m = 3, 4; controls SAT on 48 of 49 non-vacuous instances (W23b equality control UNSAT: no power there) | - |
+| CJ3.1 | Conditioned roots admit a finite candidate characterization analogous to Theorem P | CONJECTURE | - | COMPLEXITY.md#7 | none (open) | - |
+| CJ3.2 | A nonpreemptive capacity cut beyond energetic reasoning closes the remaining TIMED deadline-infeasible gaps (flex-034, -070, -106) | CONJECTURE (untested) | - | GAP_DIAGNOSIS.md | none | - |
+| P.inherited | Theorem P (Phase 2): finite scalar candidates and root attainment for the normalized windows relaxation | THEOREM (inherited, unchanged) | Phase 2 contract | ../capacity_phase2/PARAMETRIC_CANDIDATE_PROOF.md | Phase 2 evidence; certificate checker repaired (C-1) | SPECIALIZATION (Carlier et al. 2025, uniform shift) |

@@ -1,0 +1,5 @@
+# Phase 2 handoff
+
+Prioritize a theorem that normalizes mandatory physical probe starts while preserving observation timing, original releases, and paid work. The strongest next extension would characterize when this normalization is valid and then handle deterministic outcome-dependent mandatory probe completions without allowing discretionary timing to reveal new information. Evaluate those conditions directly on the older manifests. Keep exact original-instance applicability separate from capacity relaxation and calendar transformation.
+
+The direct separation-tail oracle, reverse propagation, independent physical CP-SAT model, event reference and versioned study schema are ready for such a comparison. Reuse them rather than rebuilding production admission or rollout. Broader adaptive sensing, alternative fulfillment, generic learned schedulers and external-service campaigns have separate scientific costs. They are outside the immediate research path. Human proof review should first focus on the mandatory-probe floor, late-permission reasoning and the relationship between the deadline candidate theorem and closest prior art.

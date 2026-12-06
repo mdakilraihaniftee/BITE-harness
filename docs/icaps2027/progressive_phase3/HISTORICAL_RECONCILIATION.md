@@ -1,0 +1,7 @@
+# Original-instance reconciliation
+
+Phase 3 reruns the corrected expected-bound checker on all 348 original graphs, using the earlier archive manifests and T1–T8 recognition. It replays all 85 direct and 21 repaired policies with the original event reference and checks exact objective equality. There are 225 permitted negative observations, 49 retained negative recovery controls, and zero newly resolved original optima. The exact certificate IDs, graph population, proof and replay appear in the raw evidence.
+
+Neither supplied independent diagnostics archive nor the final reviewer memorandum was present in the checked workspace/attachment locations. The planner's reported 300 matched objectives, 63 direct plus eight repaired of 71, and 13 positives are contextual findings. An exact cross-archive identity audit cannot be performed without the missing primary lists. The available 21 positive controls and 49 negative controls use the retained Phase 2 identities. They are not relabeled as the missing population.
+
+The 2,304 scalar comparisons are rebuilt with weighted common maximum and the specified zero-indexed affine family \(a_w=3w\), \(b_w=(1+(w\bmod 3))/2\), with the original weight and budget interventions. An exhaustive deadline-tuple comparator independently agrees. Forty is the maximum removable acquisition count and fifteen is the maximum number of distinct dates. These measurements support the reconstruction. They cannot establish cross-archive identity equality.

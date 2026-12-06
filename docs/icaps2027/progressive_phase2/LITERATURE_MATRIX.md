@@ -1,0 +1,27 @@
+# Primary-source comparison
+
+| Primary work | Relevant result | Relationship |
+|---|---|---|
+| [Möhring, Schulz, Stork and Uetz (2003)](https://web.mit.edu/schulz/www/epapers/mssu-ms-2003.pdf) | Section 2 solves time-indexed precedence scheduling via min cut | Closure and min cut are established. Compact active deadlines and causal normalization are specific structure |
+| [Hunsberger and Posenato (2020)](https://cdn.aaai.org/ojs/6656/6656-40-9885-1-10-20200521.pdf) | Dynamic consistency of labeled conditional temporal networks | Closest precedent for causal temporal policies. The present model includes irreversible paid identities |
+| [Radivojević and Brewer (1996)](https://bears.ece.ucsb.edu/class/ece253/papers/ivan96.pdf) | Exact symbolic speculation on conditional DAGs with resource constraints | Speculative execution predates this work. The current question is the budget required by a specific information calendar |
+| [Blackwell (1951)](https://projecteuclid.org/euclid.bsmsp/1200500222) | Decision value of more informative experiments | Matched-policy emulation supplies an analogous ordering with timing and spend constraints |
+| [Vayanos et al.](https://arxiv.org/html/2004.08490) | Robust scheduling and decision-dependent information discovery framework | The mandatory backbone gives a specialized reduction within the broader theme |
+| [Chance-constrained makespan study (2022)](https://arxiv.org/abs/2212.11478) | Hardness under uncertain job availability | Adjacent risk objective with distinct information and probability structure |
+
+The search does not establish global originality. The candidate contribution combines causal mandatory sensing, explicit survival-sensitive separation, least irreversible expenditure and objective-dependent tractability. Human prior-art review remains pending.
+
+## Explicit comparison of closest full-text models
+
+| Source and section | Jobs and information | Resources and objective | Algorithmic overlap and difference |
+|---|---|---|---|
+| [Möhring et al., §2](https://web.mit.edu/schulz/www/epapers/mssu-ms-2003.pdf) | Deterministic project precedence and start-time alternatives on an integer horizon | Relaxed renewable resources and costs of starting a job at a date | Exact closure/min cut is direct prior art. The representation has no observation-driven job presence, pathwise paid cap, or horizon-independent scalar removal theorem |
+| [Combi, Hunsberger and Posenato, §§2–3](https://www.scitepress.org/papers/2013/42561/42561.pdf) | Condition-labeled nodes, contingent links and temporal bounds. Policies adapt to observed propositions and durations | Dynamic controllability under contingent timing | The causal-policy problem has substantial overlap. The present common DAG and deterministic finite-world times are restricted, while greedy monetary acquisition and an objective-dependent paid frontier are specific to this study |
+| [Hunsberger and Posenato, §§2–4](https://cdn.aaai.org/ojs/6656/6656-40-9885-1-10-20200521.pdf) | Timestamped proposition observations in conditional temporal networks | Feasibility of dynamic reactions with labeled constraints | Instantaneous consistency is established prior art. Physical observation plus survival, a paid set, and limited dispatch opportunities add other requirements |
+| [Radivojević and Brewer, §§II–IV](https://bears.ece.ucsb.edu/class/ece253/papers/ivan96.pdf) | Conditional control/data paths with speculative operations and execution in time slots | Shared functional resources and compact symbolic feasible schedules | Exact conditional speculation is established. Minimized irreversible purchasing across matched worlds is specific here |
+| [Vayanos et al., §§3 and 6](https://arxiv.org/html/2004.08490) | First-stage and later information acquisition chosen through decision-dependent uncertain recourse | Robust two-stage or multistage objectives and decision-dependent discovery | Endogenous information is existing methodology. Our physical mandatory backbone avoids discretionary acquisition and yields a simpler exact calendar |
+| [Aissi, Bazgan and Vanderpooten, §§2–4](https://www.lamsade.dauphine.fr/~aissi/ORL05.pdf) | Static assignment with explicit or interval cost scenarios | Worst-case cost and regret, with strong hardness results under discrete scenario input | A static robust decision lacks causal execution and job presence. Scenario representation matters in both analyses |
+| [Kasperski and Zieliński, §§2–6](https://link.springer.com/article/10.1007/s10951-019-00599-6) | One machine with uncertain durations and due dates under explicitly weighted scenarios | Max, expectation, VaR, CVaR and classical completion-based objectives | Quantile scheduling and objective-relative hardness are established. Their schedule is a job order with shared-machine constraints. The explicit chance gadget here uses informative completion and pathwise sunk purchases |
+| [Goerigk, Kasperski and Zieliński, §§2–4](https://arxiv.org/abs/1812.07826) | A first-stage partial solution and full revelation before arbitrary second-stage recourse | CVaR, expected and worst-case cost of selecting combinations | An important irreversible-commitment precursor. This work retains progressive survival, positive physical durations, prerequisite completion and an exact deadline acquisition oracle |
+
+The individual classifications above are based on the inspected models. The combined originality assessment remains literature-unresolved pending manual review.

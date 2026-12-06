@@ -153,8 +153,9 @@ def scaling_search(task):
                                  nodes=protocol["enumeration_nodes"])
             end_solve = perf_counter()
             if "objective" in row:
-                evidence = verify(graph,variant,row,inspection.loose)
-                row["certificate_verified"] = True
+                evidence = verify(graph,variant,row,inspection.loose,require_proof=False)
+                row["certificate_verified"] = evidence["verification_status"] in {
+                    "OPTIMALITY_PROVED","OPTIMALITY_INDEPENDENTLY_CONFIRMED"}
             else:
                 evidence = None
             end = perf_counter()

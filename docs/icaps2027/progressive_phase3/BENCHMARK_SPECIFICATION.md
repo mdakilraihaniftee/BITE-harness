@@ -1,0 +1,7 @@
+# Benchmark populations
+
+The eight families are balanced, comb, wide, permanent terminal blocks, sparse required incidence, dense shared requirements, hidden/public releases, and rational heterogeneous affine cases. Physical structures include chains, independent work, fork–join, reconvergence, shared evidence, multiple or dependent observations, and private or adopted artifacts. The benchmark allocator rotates unit, integer or rational geometry, multiple vector coordinates and several cap regimes.
+
+The 360 inherited graph regression uses supported Phase 2 fresh cases, normalization cases and scaling layouts. The 1,188 frontier checks retain exact original objective definitions and budgets. The formerly mismatched diagnostic settings have a separate 2,304-arm reconstruction. The 96 new graphs use direct physical CP-SAT on common and affine charge objectives, distinct from formula agreement. A further 36 tiny original physical references derive feasible deadline vectors and the greatest table is checked by independent tiny enumeration and backward propagation.
+
+Scaling contains balanced, deep comb, wide and sparse cases at 16 through 2,048 worlds. The dense route is excluded prospectively above its cell cap. Heterogeneous slope and full-frontier runs report setup, sweep, proof construction, replay and verification separately. Original historical and five locally traced workflows retain their earlier proven or explicitly relaxed physical scope.

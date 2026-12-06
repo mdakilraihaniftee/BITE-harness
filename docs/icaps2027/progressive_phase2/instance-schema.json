@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Mandatory backbone support, schema 2",
+  "type": "object",
+  "required": ["identity", "operations", "worlds", "backbone"],
+  "additionalProperties": false,
+  "$defs": {
+    "rational": { "oneOf": [{"type":"integer"},{"type":"string","pattern":"^-?[0-9]+(/[1-9][0-9]*)?$"}] },
+    "ids": {"type":"array","items":{"type":"integer","minimum":0},"uniqueItems":true}
+  },
+  "properties": {
+    "schema": {"const":2},
+    "identity": {"type":"string"},
+    "penalty": {"$ref":"#/$defs/rational"},
+    "adoption": {"enum":["private","adopted"]},
+    "public_releases": {"type":"boolean"},
+    "declared_start_independence": {"type":"boolean"},
+    "workers": {"type":["integer","null"],"minimum":1},
+    "capacities": {"type":["array","null"],"items":{"type":"integer","minimum":1}},
+    "budget": {"type":["array","null"],"items":{"$ref":"#/$defs/rational"}},
+    "backbone": {"$ref":"#/$defs/ids"},
+    "operations": {"type":"array","minItems":1,"items":{
+      "type":"object","additionalProperties":false,"required":["identity","costs"],
+      "properties":{
+        "identity":{"type":"string"},"costs":{"type":"array","items":{"$ref":"#/$defs/rational"}},
+        "parents":{"$ref":"#/$defs/ids"},"guard":{"type":"array","items":{"type":"array","minItems":2,"maxItems":2,
+          "prefixItems":[{"type":"integer","minimum":0},{"type":"string"}]}},
+        "speculative":{"type":"boolean"},"must_succeed":{"type":"boolean"},"pool":{"type":"integer","minimum":0}
+      }
+    }},
+    "worlds": {"type":"array","minItems":1,"items":{
+      "type":"object","additionalProperties":false,"required":["mass","required","durations","outcomes","releases"],
+      "properties":{
+        "mass":{"$ref":"#/$defs/rational"},"required":{"$ref":"#/$defs/ids"},
+        "durations":{"type":"array","items":{"$ref":"#/$defs/rational"}},
+        "outcomes":{"type":"array","items":{"type":"string"}},
+        "releases":{"type":"array","items":{"oneOf":[{"$ref":"#/$defs/rational"},{"type":"null"}]}}
+      }
+    }}
+  }
+}

@@ -558,6 +558,10 @@ def main(argv=None) -> int:
     research = {
         "closure": "gated_tail_cli",
         "closure-budgeted": "gated_tail_budgeted_cli",
+        "progressive": "progressive_cli",
+        "normalform": "normalform_cli",
+        "tree": "tree_cli",
+        "capacity": "capacity_cli",
         "closeout": "icaps_closeout_cli",
         "headroom": "openvlharness.parsec_vl.research.headroom_study",
         "recovery": "openvlharness.parsec_vl.research.recovery_study",

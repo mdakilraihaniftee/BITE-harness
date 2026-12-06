@@ -179,7 +179,7 @@ def certify_flow(graph, variant, certificate, data):
     return removable,minimum
 
 
-def verify(graph, variant, row, flow, *, independent_optimum=None, include=False):
+def verify(graph, variant, row, flow, *, independent_optimum=None, include=False, require_proof=True):
     model_hash = fingerprint({"model":asdict(graph),"semantics":variant})
     calculated = reconstruct(graph,variant)
     removable, cut = certify_flow(graph,variant,flow,calculated)
@@ -215,6 +215,12 @@ def verify(graph, variant, row, flow, *, independent_optimum=None, include=False
         raise ValueError("Independent optimizer disagrees with claim")
     if independent_optimum is not None and not loose<=independent_optimum<=expected:
         raise ValueError("Independent optimum outside reported objective bounds")
+    if expected < loose:
+        raise ValueError("Feasible objective is below the verified relaxation")
+    bound_matches = expected == loose
+    independent_matches = independent_optimum is not None and independent_optimum == expected
+    if is_exact and require_proof and not (bound_matches or independent_matches):
+        raise ValueError("Optimality is unproved by replay and the verified loose-budget bound")
     fixed = {"instance_id":graph.name,"model_variant":variant,"expected_evidence_time":latency,
              "expected_required_charge":mandatory,"expected_extra_charge":charge-mandatory,
              "expected_total_charge":charge,"objective":expected,"objective_upper_bound":expected,
@@ -238,7 +244,12 @@ def verify(graph, variant, row, flow, *, independent_optimum=None, include=False
     evidence = {"original_sha256":model_hash,"proof_sha256":fingerprint(calculated),
                 "physical_sha256":fingerprint(schedules),"flow_sha256":fingerprint(asdict(flow)|{
                     "tail_seconds":None,"network_seconds":None,"flow_seconds":None}),
-                "equality_from_independent_optimum":is_exact and independent_optimum is not None}
+                "equality_from_independent_optimum":is_exact and independent_optimum is not None,
+                "verification_status":("OPTIMALITY_PROVED" if bound_matches else
+                                       "OPTIMALITY_INDEPENDENTLY_CONFIRMED" if independent_matches else
+                                       "OPTIMALITY_BACKEND_REPORTED" if is_exact and row["solver"] == "cp_sat" else
+                                       "FEASIBLE_WITH_VALID_BOUND"),
+                "verified_objective_lower_bound":expected if independent_matches else loose}
     if include:
         evidence.update({"reconstruction":calculated,"closure_flow":asdict(flow),"world_schedules":schedules})
     return evidence

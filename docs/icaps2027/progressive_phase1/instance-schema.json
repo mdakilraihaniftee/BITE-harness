@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Fixed-calendar progressive scheduling instance",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["identity", "operations", "worlds"],
+  "properties": {
+    "identity": {"type": "string"},
+    "operations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["identity", "duration", "costs"],
+        "properties": {
+          "identity": {"type": "string", "minLength": 1},
+          "duration": {"$ref": "#/$defs/rational"},
+          "costs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/rational"}},
+          "parents": {"$ref": "#/$defs/indices"},
+          "fixed": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/rational"}]},
+          "adoption": {"$ref": "#/$defs/indices"}
+        }
+      }
+    },
+    "worlds": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["mass", "required", "releases"],
+        "properties": {
+          "mass": {"$ref": "#/$defs/rational"},
+          "required": {"$ref": "#/$defs/indices"},
+          "releases": {"type": "array", "items": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/rational"}]}}
+        }
+      }
+    },
+    "observations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["probe", "blocks"],
+        "properties": {
+          "probe": {"type": "integer", "minimum": 0},
+          "blocks": {"type": "array", "items": {"type": ["integer", "string"]}}
+        }
+      }
+    },
+    "budget": {"type": ["array", "null"], "items": {"$ref": "#/$defs/rational"}},
+    "penalty": {"$ref": "#/$defs/rational"},
+    "semantics": {"enum": ["private", "adopted"]},
+    "information": {"enum": ["progressive", "final", "perfect"]},
+    "legality": {"enum": ["public", "hidden"]}
+  },
+  "$defs": {
+    "rational": {"oneOf": [{"type": "integer"}, {"type": "string", "pattern": "^-?[0-9]+(/[1-9][0-9]*)?$"}]},
+    "indices": {"type": "array", "uniqueItems": true, "items": {"type": "integer", "minimum": 0}}
+  }
+}

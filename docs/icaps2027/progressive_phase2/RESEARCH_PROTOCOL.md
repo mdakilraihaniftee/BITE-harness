@@ -1,0 +1,5 @@
+# Phase 2 protocol
+
+The frozen [protocol](protocol.json) declares disjoint development and confirmatory seeds, six study processes, one CP-SAT thread per model and exact rational serialization. All generated identities are retained, including infeasible, unsupported and timed-out rows. R1 and R2 retain failures or exploratory measurements. The delivered run identifies its final source and benchmark freeze in source_identity.json.
+
+The flexible comparator enumerates physical dispatches over exact integerization on a bounded grid. It reads original completion and survival rather than the fixed separation matrix. Direct physical CP-SAT is distinct from package CP-SAT and repeated oracle scanning. Integer overflow, prospective exclusions and comparator search limits are explicit. The missing diagnostic archive and reviewer memorandum were reconstructed where possible using primary retained repository records. The reconstructed Phase 1 comparisons use the same prior bases and remain regression evidence.
