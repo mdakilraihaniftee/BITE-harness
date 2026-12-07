@@ -1,0 +1,4 @@
+suite: main_paper
+experiments: [E00, E01F, E02L, E03L, E04L, E05b, E01, E08L, E02, E03, E04, E05, E08, E02F, E06, E01P]   # = practical profile
+ablation_set: principal
+E08_configs: [C4_shared, C4_dedicated]

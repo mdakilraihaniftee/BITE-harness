@@ -1,0 +1,22 @@
+# Method lists per experiment (refinement 2026-12-06, independent review).
+# B6R = B6 + scenario-aware future-budget reservation; B6D = B6 + Phase-4 deductions (forced early
+# acquisitions, latest-start windows, infeasibility detection; hard cap kept, no reservation);
+# B6DR = B6D + reservation (controlled factorial full cell); B7 = B6DR + information priority.
+# B3 and B6 are adapted comparators inspired by LLMCompiler / Speculative Actions, not reproductions.
+methods:
+  E01: [B1, B3, B6, B7]          # principal natural sample (B2/B0/B4 remain optional supporting arms)
+  E01_optional: [B0, B2, B4]
+  E01P: [B3, B6, B6R, B7]        # E1P-L complete live plan-enabled loop (B6R NOT_APPLICABLE: no hook in the harness controller)
+  E01F: [B3, B5, B6, B6R, B6D, B6DR, B7]   # E1P-F identical frozen agent plans
+  E02: [B2, B3, B5, B6, B6R, B6D, B6DR, B7]
+  E02L: [B3, B5, B6, B6R, B6D, B6DR, B7]
+  E04: [B3, B5, B6, B6R, B7]
+  E04b: [B3, B5, B6, B6R, B7]
+  E05b: [B2, B3, B4, B6, B6R, B7]
+  E07: [B3, B7]
+  E08: [B3, B6, B6R, A4, B7]
+  E09: [B1, B3, B7]
+  E10: [B1, B3, B7]
+  E11: [B3, B6, B6R, B7]
+  E13: [B3, B6, B6R, B7]
+  E13L: [B3, B6, B6R, B7]

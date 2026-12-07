@@ -1,0 +1,19 @@
+# Physical tools, resource pools and charges (local tool credits, not currency).
+tools:
+  agent_config: configs/parsec_vl/experiments/agent_local_tools.yaml
+  router_env: TOOL_SERVER_URL
+  pools:
+    Visual_Grounding_Tool: gpu_sam3
+    OCR_Tool: gpu_ocr
+    Depth_Estimation_Tool: gpu_depth
+    Camera_Trajectory_Tool: gpu_depth
+    Zoom_In_Tool: cpu_local
+    Python_Coding_Agent_Tool: cpu_local
+  charges: {default: 1, note: "per committed attempt; failed attempts stay charged; retries are new attempts"}
+  estimates_source: montecarlo.PROBE_PRIORS   # development medians (s): grounding 0.93, OCR 0.23, depth 0.34, zoom 0.064
+  search:
+    enabled: false                            # reverse-image search permanently disabled
+    image_search: false
+    text_search_call_cap: 1500                # Serper cap previously authorized; re-authorize before use
+  profiling_repetitions: {Visual_Grounding_Tool: 30, OCR_Tool: 30, Depth_Estimation_Tool: 30, Zoom_In_Tool: 30,
+                          Camera_Trajectory_Tool: 20, Python_Coding_Agent_Tool: 20}

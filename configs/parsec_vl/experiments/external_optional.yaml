@@ -1,0 +1,20 @@
+external:
+  comparators:
+    llmcompiler_adapted:
+      paper: "Kim et al., An LLM Compiler for Parallel Function Calling (ICML 2024)"
+      repository: https://github.com/SqueezeAILab/LLMCompiler
+      implementation: adapted-in-harness   # dependency-aware eager dispatch of the declared DAG = B3 ordering
+      status: ADAPTED
+    speculative_actions_adapted:
+      paper: "Speculative Actions: a lossless framework for faster agentic systems (2025)"
+      repository: null
+      implementation: adapted-in-harness   # guess-and-verify speculation of the next action = B5 eager speculation
+      status: ADAPTED
+    octotools:
+      paper: "Lu et al., OctoTools (2025)"
+      repository: https://github.com/octotools/octotools
+      status: UNSUPPORTED                  # not installed; full reproduction not authorized
+    visual_sketchpad:
+      paper: "Hu et al., Visual Sketchpad (NeurIPS 2024)"
+      repository: https://github.com/Yushi-Hu/VisualSketchpad
+      status: UNSUPPORTED

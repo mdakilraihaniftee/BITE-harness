@@ -1,0 +1,25 @@
+mode: minor
+samples:
+  E00: {live_per_tool: 3}
+  E01: {per_dataset: 2}
+  E01P: {per_dataset: 2}
+  E01F: {candidates_per_family: 4, target_eligible_per_family: 3}   # PILOT (development split): up to 12 plans
+  E02: {per_family: 3}
+  # Physical counterparts: declared live subpopulation (prospective, outcome-blind).
+  E02L: {investigations: 12}
+  E03L: {investigations: 12}
+  E04L: {investigations: 12}
+  E08L: {investigations: 8}
+  E03: {investigations: 12}
+  E04: {investigations: 12}
+  E04b: {investigations: 12}
+  E05b: {investigations: 12}
+  E07: {investigations: 12}
+  E08: {investigations: 12}
+  E09: {per_dataset: 2}
+  E10: {per_dataset: 2}
+  E10b: {per_dataset: 2}
+  E11: {investigations: 12}
+  E12: {investigations: 12}
+  E13: {investigations: 12, seeds: [42, 43, 44]}
+  E13L: {investigations: 4, repetitions: 3}

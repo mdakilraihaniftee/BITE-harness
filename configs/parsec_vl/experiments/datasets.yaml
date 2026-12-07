@@ -1,0 +1,11 @@
+datasets:
+  main: [CountQA, FREAK_MCQ, VStarBench, RealWorldQA, SparBench_tiny, MMSIBench_wo_circular]
+  supplementary: [FSC147_val, FSCD_LVIS_bbox_val, ERQA, MindCubeBench_tiny_raw_qa, EmbSpatialBench, HallusionBench,
+                  FREAK_VQA, PixmoCount_val, ODinW13_bbox_val_qwen3]
+  search: [FVQA_test, RealXBench, MMSearch, MMSearchPlus, BrowseCompVL]
+  families:
+    grounding_counting: [CountQA, FSC147_val]
+    inspection_ocr: [VStarBench, FREAK_MCQ]
+    spatial_depth: [SparBench_tiny, ERQA]
+    multi_image: [MMSIBench_wo_circular, MindCubeBench_tiny_raw_qa]
+  compact_full_expansion: [VStarBench, ERQA]

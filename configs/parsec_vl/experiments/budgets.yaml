@@ -1,0 +1,29 @@
+# Budget levels (local tool credits) and deadline levels, declared per workload class.
+# Budget:   mandatory worst-case charge + fraction * (total charge - mandatory) + offset.
+# Deadline: (T_opt + fraction * (T_wait - T_opt)) * multiplier + slack, where T_opt is the
+#           exact robust optimum of the declared model under development estimates and
+#           T_wait the worst-world non-speculative (B3) time. Never the confirmatory outcome.
+#
+# Structural anchors (refinement 2026-12-06): TIGHT = worst-case mandatory charge, LOOSE = full
+# union of candidate acquisitions (one-attempt additive model), MODERATE = calibrated midpoint
+# (an experimental condition, not a proven minimum sufficient budget). Replay sweeps up to five
+# levels; levels resolving to the same integer cap are executed once and reused. The
+# INFEASIBLE_CONTROL level (mandatory - 1) is a separate, labelled control population.
+budgets:
+  levels:
+    TIGHT: {fraction: 0.0, offset: 0}
+    Q25: {fraction: 0.25, offset: 0}
+    MODERATE: {fraction: 0.5, offset: 0}
+    Q75: {fraction: 0.75, offset: 0}
+    LOOSE: {fraction: 1.0, offset: 0}
+    INFEASIBLE_CONTROL: {fraction: 0.0, offset: -1}
+  replay_levels: [TIGHT, Q25, MODERATE, Q75, LOOSE]
+  infeasible_control: {investigations: 8}
+  fixed_for_deadline_sweep: MODERATE
+  live_levels: [TIGHT, MODERATE]   # E04L: two prospectively selected physical budget levels
+deadlines:
+  levels:
+    TIGHT: {fraction: 0.0, multiplier: 1.05, slack_s: 0.0}
+    MODERATE: {fraction: 0.5, multiplier: 1.0, slack_s: 0.0}
+    LOOSE: {fraction: 1.0, multiplier: 1.25, slack_s: 0.0}
+  fixed_for_budget_sweep: MODERATE

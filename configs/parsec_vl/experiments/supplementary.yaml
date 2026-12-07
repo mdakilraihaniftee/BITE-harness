@@ -1,0 +1,5 @@
+suite: supplementary
+experiments: [E00, E06, E03, E04b, E11, E13L, E13, E07, E08, E09, E10, E10b, E12, E13b, E05]
+ablation_set: supplementary
+E08_configs: [C1, C2, C3, C4_shared, C4_dedicated]
+optional_requires_flag: [E10b, E12, E13b]

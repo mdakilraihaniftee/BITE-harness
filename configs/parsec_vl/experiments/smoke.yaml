@@ -1,0 +1,22 @@
+mode: smoke
+samples:
+  E00: {live_per_tool: 1}
+  E01: {per_dataset: 1, datasets: [VStarBench, CountQA], methods: [B3, B7]}
+  E02: {per_family: 1, families: [grounding_counting, inspection_ocr], structures: [resource_delayed_observation:shared_blocking, useful_speculation]}
+  # Physical counterparts: declared live subpopulation (prospective, outcome-blind).
+  E02L: {same_as: E02}
+  E03L: {same_as: E02}
+  E04L: {same_as: E02}
+  E08L: {same_as: E02}
+  E03: {investigations: 2}
+  E04: {investigations: 2}
+  E04b: {investigations: 2}
+  E05b: {investigations: 2}
+  E07: {investigations: 2}
+  E08: {investigations: 2}
+  E09: {per_dataset: 1}
+  E10: {per_dataset: 1, datasets: [ERQA, HallusionBench]}
+  E10b: {per_dataset: 1}
+  E11: {investigations: 2}
+  E12: {investigations: 2}
+  E13: {investigations: 2, seeds: [42, 43]}

@@ -1,0 +1,15 @@
+# Backbones. Only models that are already served locally are used; nothing is downloaded.
+models:
+  primary: qwen3-vl-8b-instruct
+  backbones:
+    qwen3-vl-8b-instruct:
+      endpoint_env: MODEL_BASE_URL
+      served_by: local vLLM (configs/local_qwen.yaml)
+      status: configured           # reachability is checked at run time
+    qwen2.5-vl-7b-instruct:
+      endpoint_env: null
+      status: not_served           # E9 blocked until an authorized endpoint exists
+    qwen3-vl-32b-instruct:
+      endpoint_env: null
+      status: not_served
+  seed_determinism: "vLLM sampling seeds do not remove GPU/batching nondeterminism"

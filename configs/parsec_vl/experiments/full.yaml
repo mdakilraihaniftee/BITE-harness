@@ -1,0 +1,25 @@
+mode: full
+samples:
+  E00: {live_per_tool: null}     # tools.profiling_repetitions
+  E01: {per_dataset: 20}          # 120 questions (6 datasets x 20) x B1/B3/B6/B7 = 480 rollouts
+  E01P: {per_dataset: 4}           # E1P-L: 24 questions (6 datasets x 4)
+  E01F: {candidates_per_family: 36, target_eligible_per_family: 24}   # frozen before generation
+  E02: {per_family: 24}            # 96 replay plans (refined generator); the 32 physical plans are cases 0-7
+  # Physical counterparts: declared live subpopulation (prospective, outcome-blind).
+  E02L: {investigations: 32}
+  E03L: {investigations: 32}
+  E04L: {investigations: 32}
+  E08L: {investigations: 12}
+  E03: {investigations: 96}
+  E04: {investigations: 96}
+  E04b: {investigations: 96}
+  E05b: {investigations: 96}
+  E07: {investigations: 32}
+  E08: {investigations: 48}
+  E09: {per_dataset: 10}         # 60 matched questions over the six main datasets
+  E10: {per_dataset: 20}
+  E10b: {per_dataset: 20}
+  E11: {investigations: 32}
+  E12: {investigations: 32}
+  E13: {investigations: 12, seeds: [42, 43, 44]}
+  E13L: {investigations: 12, repetitions: 3}

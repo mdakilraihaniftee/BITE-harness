@@ -1,0 +1,5 @@
+ablations:
+  principal: [A0, A1, A2, A3, A4, A5, A9]   # A9 (future-budget reservation) promoted: it changed physical outcomes in development
+  supplementary: [A6, A7, A8]
+  not_applicable:
+    A8: "X10 generic scenario grouping is an offline exact-reference technique; the online scheduler does not use it"

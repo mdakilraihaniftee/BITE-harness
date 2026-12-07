@@ -1,0 +1,167 @@
+# Local services for the PARSEC-VL agentic experiments (managed by
+# scripts/parsec_vl/experiments/services.py). Starting a service is never automatic:
+# `start` needs --authorize-gpus naming GPUs listed in authorized_gpus.
+#
+# GPU authorization (researcher, 2026-12-06): GPU 2 = Qwen3-VL-8B, GPU 3 = SAM3 + OCR + Depth
+# (replica A). Later the same day the researcher confirmed entitlement to GPUs 0 and 1 as well
+# (replica B: GPU 0 = Qwen3-VL-8B, GPU 1 = SAM3 + OCR + Depth), after a check that both were idle
+# (0 MiB, no processes). Occupancy is re-checked by `preflight`/`start` before every launch: a
+# GPU holding another user's process is refused even when authorized.
+authorized_gpus: [0, 1, 2, 3]
+forbidden_gpus: []
+tmux_session: parsec
+log_dir: outputs/parsec_vl/services
+state_file: outputs/parsec_vl/services/managed_services.json
+startup_timeout_seconds: 900       # bounded wait per service (vLLM profiling + weight load)
+poll_seconds: 5
+# Launch goes through the repository's own scripts/service.sh. That script re-reads .env,
+# so the GPU each service actually gets is the .env value, not a shell export. `start`
+# therefore refuses when the effective .env value differs from `gpus` below, and `verify`
+# checks with nvidia-smi which GPU each launched process occupies.
+# Replicas: independent copies of the whole service stack (model + tools + router) with the same
+# checkpoints, serving arguments and tool code; only GPUs and ports differ. Experiment workers
+# bound to a replica load its env file (client endpoints); replica-B services are launched with
+# PARSEC_ENV_OVERRIDE=<env file>, which scripts/env.sh applies after .env (GPUs, ports, backends).
+replicas:
+  A:
+    env_file: configs/parsec_vl/experiments/replicas/replica_a.env
+    services: [qwen, sam3, ocr, depth, router]
+    gpus: [2, 3]
+  B:
+    env_file: configs/parsec_vl/experiments/replicas/replica_b.env
+    services: [qwen_b, sam3_b, ocr_b, depth_b, router_b]
+    gpus: [0, 1]
+default_deployment: four_gpu_replicated
+# Deployments (configurations of the physical execution architecture). Measurements from different
+# deployments are never pooled: every record carries the deployment and replica identity.
+deployments:
+  two_gpu_shared:
+    replicas: [A]
+    architecture: shared_tool_gpu_v1   # per investigation: model on 1 L40S; SAM3+OCR+Depth share 1 L40S
+    description: Qwen on GPU 2; SAM3, OCR and Depth/Camera share GPU 3 (verified 2026-12-06).
+  four_gpu_replicated:
+    replicas: [A, B]
+    architecture: shared_tool_gpu_v1   # same per-investigation contract as two_gpu_shared
+    description: >-
+      Two identical replicas (A: GPUs 2/3, B: GPUs 0/1). Each investigation runs entirely on one
+      replica, so the physical resource contract within an investigation equals two_gpu_shared;
+      two investigations run concurrently on isolated GPUs.
+services:
+  sam3:
+    replica: A
+    port: 8086
+    gpus: "3"
+    env_var: SAM3_GPUS
+    health: /health
+    stage: 1
+    expect_cmd: sam3_segment.server
+    min_free_mib: 9000
+  depth:
+    replica: A
+    port: 8087
+    gpus: "3"
+    env_var: DEPTH_GPUS
+    health: /health
+    stage: 1
+    expect_cmd: depth_estimation.server
+    # DA3 runs at each image's native longer side (server.py, upstream behaviour, unchanged):
+    # a 2506x1876 CountQA image peaked at ~17 GB and hit CUDA OOM next to OCR at 0.45
+    # (2026-12-06). Expandable segments reduce fragmentation after large requests.
+    env: {PYTORCH_ALLOC_CONF: "expandable_segments:True"}
+    min_free_mib: 9000
+  ocr:
+    replica: A
+    port: 8085
+    gpus: "3"
+    env_var: OCR_GPUS
+    health: /health
+    stage: 2                        # after SAM3/Depth so vLLM's memory profiling sees them
+    expect_cmd: PaddleOCR-VL
+    # run_ocr_server.sh fixes 0.45 (20.4 GB; 17.5 GiB KV = 62 concurrent 16k-token requests).
+    # Lowered to 0.25 (~11 GB, still >20 concurrent requests) so native-resolution depth
+    # requests fit on the shared GPU. Appended args override the script's (argparse: last wins).
+    extra_args: ["--gpu-memory-utilization", "0.25"]
+    min_free_mib: 12000
+  qwen:
+    replica: A
+    port: 8222
+    gpus: "2"
+    env_var: QWEN_GPUS
+    health: /health
+    stage: 3
+    expect_cmd: Qwen3-VL-8B-Instruct
+    # 168000 (.env) does not fit one L40S; 131072 leaves a 150,592-token KV cache
+    # (measured 2026-12-02) and equals the agent profile's max_context_length.
+    extra_args: ["--max-model-len", "131072"]
+    min_free_mib: 42000             # --gpu-memory-utilization 0.90
+  router:
+    replica: A
+    port: 18103
+    gpus: ""
+    health: /health
+    stage: 0
+    expect_cmd: openvlharness.services.server
+    reuse_only: true                # long-lived router of this project; never restarted here
+  # ---- replica B: same launchers (scripts/service.sh), same arguments; GPUs/ports via env_file
+  sam3_b:
+    replica: B
+    launcher: sam3
+    port: 8186
+    gpus: "1"
+    env_var: SAM3_GPUS
+    env_file: configs/parsec_vl/experiments/replicas/replica_b.env
+    extra_args: ["--port", "8186"]   # uvicorn (click): the last --port wins
+    health: /health
+    stage: 1
+    expect_cmd: sam3_segment.server
+    min_free_mib: 9000
+  depth_b:
+    replica: B
+    launcher: depth
+    port: 8187
+    gpus: "1"
+    env_var: DEPTH_GPUS
+    env_file: configs/parsec_vl/experiments/replicas/replica_b.env
+    env: {PYTORCH_ALLOC_CONF: "expandable_segments:True"}
+    extra_args: ["--port", "8187"]
+    health: /health
+    stage: 1
+    expect_cmd: depth_estimation.server
+    min_free_mib: 9000
+  ocr_b:
+    replica: B
+    launcher: ocr
+    port: 8185                      # run_ocr_server.sh reads OCR_PORT from the env file
+    gpus: "1"
+    env_var: OCR_GPUS
+    env_file: configs/parsec_vl/experiments/replicas/replica_b.env
+    extra_args: ["--gpu-memory-utilization", "0.25"]
+    health: /health
+    stage: 2
+    expect_cmd: PaddleOCR-VL
+    min_free_mib: 12000
+  qwen_b:
+    replica: B
+    launcher: qwen
+    port: 8223
+    gpus: "0"
+    env_var: QWEN_GPUS
+    env_file: configs/parsec_vl/experiments/replicas/replica_b.env
+    extra_args: ["--max-model-len", "131072", "--port", "8223"]   # vLLM argparse: last value wins
+    health: /health
+    stage: 3
+    expect_cmd: Qwen3-VL-8B-Instruct
+    min_free_mib: 42000
+  router_b:
+    replica: B
+    launcher: router                # port from TOOL_SERVER_URL, config from AGENT_CONFIG (env file)
+    port: 18104
+    gpus: ""
+    env_file: configs/parsec_vl/experiments/replicas/replica_b.env
+    health: /health
+    stage: 4                        # after its backends
+    expect_cmd: openvlharness.services.server
+model:
+  served_model: Qwen/Qwen3-VL-8B-Instruct
+  max_model_len: 131072
+  agent_max_context_length: 131072

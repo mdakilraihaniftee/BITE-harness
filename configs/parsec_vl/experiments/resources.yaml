@@ -1,0 +1,19 @@
+# Logical capacities enforced by the executor. Logical semaphores are not extra GPUs.
+resources:
+  default: {gpu_sam3: 1, gpu_ocr: 1, gpu_depth: 1, cpu_local: 2}
+  workers: 4
+  per_worker_cap: 2
+  contention:            # E8 configurations
+    C1: {gpu_sam3: 1, gpu_ocr: 1, gpu_depth: 1, cpu_local: 1, note: "one concurrent demanding action per service"}
+    C2: {gpu_sam3: 2, gpu_ocr: 2, gpu_depth: 2, cpu_local: 2, note: "two concurrent actions (logical; physical support must be verified)"}
+    C3: {gpu_sam3: 1, gpu_ocr: 10, gpu_depth: 1, cpu_local: 4, note: "router safe maxima (backend-status limits)"}
+    C4_shared: {gpu_sam3: 1, gpu_ocr: 1, gpu_depth: 1, cpu_local: 2, note: "observation shares its service"}
+    C4_dedicated: {gpu_sam3: 2, gpu_ocr: 1, gpu_depth: 1, cpu_local: 2, note: "dedicated observation instance"}
+  # Physically verified 2026-12-06 (services.py verify): one SAM3, one DA3 (depth + camera), one
+  # PaddleOCR-VL instance on GPU 3. Two concurrent SAM3 requests take 1.88x one request (serialized),
+  # DA3 1.34x, OCR 1.11x. Capacity 1 per GPU pool is therefore the physical configuration; logical
+  # configurations above 1 (C2, C3, C4_dedicated for SAM3) are replay-only.
+  physical_configs: [C4_shared, C1]
+  physical_note: "one SAM3, one DA3 and one OCR instance are deployed; SAM3 serializes concurrent requests"
+  worker_counts: [1, 2, 4]
+  optional_worker_counts: [3]

@@ -1,0 +1,86 @@
+# Campaign profiles for the master runners (--campaign-profile). A profile fixes WHICH
+# experiments run; every experiment has one execution mode (table below), so the mode of
+# every planned rollout is known before the campaign starts (printed, and written to
+# planned_rollouts.jsonl / execution_plan.json in the run directory).
+#
+# Requirements are derived from the selected experiments and checked before anything runs:
+#   natural LIVE experiments (E01, E09, E10, E10b, E13b) -> model endpoint;
+#   E00 and the physical counterparts (E02L, E03L, E04L, E08L) -> every physical tool;
+#   physical counterparts additionally -> a frozen E0 development profile (--estimates-profile).
+# If a requirement is missing, an executing campaign stops at preflight (exit 2) with an
+# actionable report (campaign_preflight.json); nothing is launched. --plan-only still prints
+# the plan, with the blocked rollouts marked.
+execution_modes:
+  E00: LIVE
+  E01: LIVE
+  E01P: LIVE
+  E01F: FIXED_PLAN_LIVE
+  E02F: TRACE_ANALYSIS
+  E13L: FIXED_PLAN_LIVE
+  E02: TRACE_REPLAY
+  E02L: FIXED_PLAN_LIVE
+  E03: TRACE_REPLAY
+  E03L: FIXED_PLAN_LIVE
+  E04: TRACE_REPLAY
+  E04L: FIXED_PLAN_LIVE
+  E04b: TRACE_REPLAY
+  E05: RETAINED_EVIDENCE
+  E05b: EXACT_REFERENCE
+  E06: TRACE_ANALYSIS
+  E07: TRACE_REPLAY
+  E08: TRACE_REPLAY
+  E08L: FIXED_PLAN_LIVE
+  E09: LIVE
+  E10: LIVE
+  E10b: LIVE
+  E11: TRACE_REPLAY
+  E12: TRACE_REPLAY
+  E13: TRACE_REPLAY
+  E13b: LIVE
+profiles:
+  practical:
+    suite: main_paper
+    description: >-
+      Practical main-paper campaign: natural LIVE evaluation (E1), physical conditional
+      execution, principal ablations, budget trade-off and contention on a declared live
+      subpopulation (E2L/E3L/E4L/E8L), supported by exact references (E5b), retained theory
+      (E5), trace analysis of the live traces (E6) and the larger replay populations
+      (E2/E3/E4/E8, reported separately).
+    # Priority order (refinement section 76): frozen agent plans, controlled physical, factorial and
+    # ablations, budget/deadline, references, natural applicability, contention, analyses.
+    experiments: [E00, E01F, E02L, E03L, E04L, E05b, E01, E08L, E02, E03, E04, E05, E08, E02F, E06, E01P]
+  replay:
+    suite: main_paper
+    description: >-
+      Offline replay campaign: controlled scheduling replay and sensitivity analysis plus
+      exact references and retained theory. Needs no model, tool or GPU.
+    experiments: [E02, E03, E04, E05, E05b, E08]
+  supplementary:
+    suite: supplementary
+    description: >-
+      Supplementary campaign: broader datasets (E10, LIVE), backbone generalization (E9,
+      LIVE, blocked without a second served backbone), additional ablations, deadline
+      sensitivity, worker scaling, contention configurations, robustness and repeated seeds
+      (replay), optional E10b/E12/E13b behind their flags.
+    experiments: [E00, E06, E03, E04b, E11, E13L, E13, E07, E08, E09, E10, E10b, E12, E13b, E05]
+  supplementary_essential:
+    suite: supplementary
+    description: >-
+      Essential supplementary campaign (2026-12-07): the experiments that bear directly on the
+      principal contribution: extended methodological ablations (E03), deadline sensitivity (E04b),
+      resource-capacity sensitivity (E08 contention configurations, E07 worker scaling),
+      robustness and tool-failure sensitivity (E11), physical timing repetitions (E13L),
+      repeated seeds (E13), detailed mechanism and applicability analysis (E06) and retained
+      evidence (E05). Broader benchmarks (E10) and the single-backbone E9 configurations remain
+      implemented and separately selectable (--experiments E10 / E09). The complete
+      supplementary profile is unchanged.
+    experiments: [E00, E03, E04b, E07, E08, E11, E13L, E13, E05, E06]
+  mixed:
+    suite: main_paper
+    description: >-
+      Mixed campaign: a prospectively declared combination given with --experiments (for
+      example E01,E02L,E03,E05b). The plan prints the mode of every rollout before it runs.
+    experiments: null
+natural_live: [E01, E01P, E09, E10, E10b, E13b]
+physical: [E00, E01F, E02L, E03L, E04L, E08L, E13L]
+needs_profile: [E01F, E02L, E03L, E04L, E08L, E13L]

@@ -1,0 +1,7 @@
+# Enabled only with --include-optional AND --allow-external-search AND a recorded authorization.
+search:
+  authorization_file: outputs/parsec_vl/icaps2027-agentic-experiments/_authorizations/search.json
+  text_search_call_cap: 1500
+  image_search: false
+  agent_config: configs/benchmarks/paper_tools_no_image_search.yaml   # E10b only (text search + web visit)
+  judge_config: null              # LLM judge for FVQA/search benchmarks requires authorization

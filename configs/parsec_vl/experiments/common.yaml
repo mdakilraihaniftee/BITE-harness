@@ -1,0 +1,76 @@
+# Shared settings for every PARSEC-VL agentic experiment (ICAPS 2027).
+# Every value here enters the resolved-configuration fingerprint.
+schema: parsec-agentic-v1
+output_root: outputs/parsec_vl/icaps2027-agentic-experiments
+sampling:
+  seed: 654                      # benchmark_suite.DEFAULT_SEED (frozen, outcome-blind order)
+  development_offset_units: 60   # development units start after this block (disjoint)
+replay:
+  seeds: [0]                     # duration / realized-world draws (identical across methods)
+  sigma: 0.3                     # lognormal duration model (montecarlo.PROBE_PRIORS shape)
+  coordination_seconds: 0.0
+scheduler:
+  dispatch: LOCAL_COMPLETION_EVENT
+  latency_weight: 1.0            # controller.PlanningConfig default
+  cost_weight: 0.25              # controller.PlanningConfig default
+  engine_level: E                # research.capacity_conditioned level for B7
+  engine_rounds: 20
+reference:
+  exact_seconds: 30
+  exact_max_states: 400000
+  actions: auto                  # restricted enumeration is refused (Phase 4 audit)
+statistics:
+  bootstrap_resamples: 10000
+  bootstrap_seed: 20261206
+  confidence: 0.95
+  noninferiority_margin: null    # declare prospectively before a non-inferiority claim
+  multiplicity: holm             # over the primary family P1-P3; secondary comparisons are exploratory
+  # Frozen primary endpoints (refinement section 59). Population: prospectively declared physical
+  # controlled plans (E02L) at the common operating point; S-BUD restricts P1 to budget-sensitive plans.
+  primary_endpoints:
+    P1_joint_success:
+      kind: binary
+      measure: joint_success_answer
+      treatment: B7
+      control: B6R
+      experiments: [E02L]
+      stratum: S-BUD
+      where: {budget_level: TIGHT, deadline_level: MODERATE}
+      definition: correct native-scored answer AND required evidence complete AND budget respected AND tool-evidence-ready deadline met
+    P2_unnecessary_expenditure:
+      kind: cost
+      measure: unnecessary_credits
+      treatment: B7
+      control: B6R
+      experiments: [E02L]
+      where: {budget_level: TIGHT, deadline_level: MODERATE}
+      definition: credits paid on actions not required in the realized declared outcome (B7 vs B6 reported as secondary)
+    P3_latency:
+      kind: latency
+      measure: failure_aware_evidence_latency_s
+      treatment: B7
+      control: B6R
+      experiments: [E02L]
+      where: {budget_level: TIGHT, deadline_level: MODERATE}
+      definition: evidence-ready latency with failures as +inf (median paired difference); end-to-end answer latency and completion reported beside it
+# Refinement 2026-12-06 (independent review): principal operating point, workload generator,
+# final-answer generation and the deductions x reservation factorial.
+operating_point: {budget: TIGHT, deadline: MODERATE}
+workloads:
+  generator: refined_v2
+  credit_rule: "1 credit per CPU call (Zoom), 2 per GPU perception call"
+  quotas:
+    physical: {S-BUD: 12, S-SPEC: 8, S-WAIT: 8, S-PAR: 4}
+    contention_physical: {S-CONT: 6}
+answer_generation:
+  enabled: true
+  experiments: [E01F, E02L, E03L, E04L, E08L, E13L]
+  deadline_definition: tool-evidence-ready (declared); answer-ready and question-to-answer latencies reported
+factorial:
+  methods: [B6, B6R, B6D, B6DR]
+  full_cell: B6DR
+  note: B7 = B6DR + information priority (probes first at equal urgency); compared separately with B6DR
+live:
+  per_call_timeout_seconds: 300
+  # Principal local benchmarks: paid search capabilities removed (see the profile header).
+  agent_config: configs/parsec_vl/experiments/agent_local_tools.yaml
