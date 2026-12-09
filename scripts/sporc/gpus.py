@@ -11,7 +11,7 @@ from pathlib import Path
 DEVICE_ID = re.compile(r"(?:0|[1-9][0-9]*|GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})")
 GPU_TARGETS = {"sporc": ((2, 4), "A100", [8, 0]), "tigris": ((1,), "GH200", [9, 0])}
 TORCH_PROBE = """
-import json, torch
+import ctypes, json, os, torch
 out = []
 for i in range(torch.cuda.device_count()):
     device = torch.device('cuda', i)
@@ -20,7 +20,16 @@ for i in range(torch.cuda.device_count()):
     torch.cuda.synchronize(i)
     props = torch.cuda.get_device_properties(i)
     out.append(dict(name=props.name, memory=props.total_memory, capability=[props.major, props.minor]))
-print(json.dumps(dict(torch=torch.__version__, cuda=torch.version.cuda, devices=out)))
+report = dict(torch=torch.__version__, cuda=torch.version.cuda, devices=out)
+if os.environ.get("CLUSTER") == "tigris":
+    runtime = ctypes.CDLL("libcudart.so.12")
+    version = ctypes.c_int()
+    code = runtime.cudaRuntimeGetVersion(ctypes.byref(version))
+    if code:
+        raise RuntimeError(f"Cannot query loaded CUDA runtime: error {code}")
+    report["cuda_runtime_api"] = version.value
+    report["torch_cxx11_abi"] = torch.compiled_with_cxx11_abi()
+print(json.dumps(report))
 """
 
 

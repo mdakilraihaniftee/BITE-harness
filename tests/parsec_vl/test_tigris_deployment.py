@@ -1,8 +1,9 @@
 """TIGRIS logic exercised without Slurm or GPU resources."""
 
 import json
-import shutil
+import os
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +19,7 @@ from openvlharness.parsec_vl.agentic.replicas import deployment, deployment_for_
 from openvlharness.parsec_vl.agentic.run_identity import fingerprint
 from scripts.sporc.gpus import allocation
 from scripts.sporc.run import SERVICE_IMPORTS, check_cpu
+from scripts.tigris import bundle
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -111,19 +113,18 @@ def test_jsonl_append_preserves_next_record_after_torn_utf8(tmp_path):
     assert read_jsonl(path) == [{"_corrupt_line": 1}, {"answer": "next"}]
 
 
-def test_installer_rejects_a_changed_da3_patch_before_build(tmp_path):
+@pytest.mark.parametrize("name", bundle.PATCHES)
+def test_recovery_rejects_changed_da3_patches(tmp_path, monkeypatch, name):
     source = ROOT / "scripts/tigris"
-    install = tmp_path / "install.sh"
-    shutil.copyfile(source / install.name, install)
-    patch = tmp_path / "da3-3d835ec-lazy-colmap.patch"
-    patch.write_bytes((source / patch.name).read_bytes() + b"modified")
-
-    result = subprocess.run(
-        ["bash", str(install), "unused-uv", str(tmp_path), "--preflight"],
-        capture_output=True, text=True, check=False,
-    )
-    assert result.returncode != 0
-    assert f"{patch}: FAILED" in result.stdout
+    target = tmp_path / "scripts/tigris"
+    target.mkdir(parents=True)
+    for patch_name in bundle.PATCHES:
+        (target / patch_name).write_bytes((source / patch_name).read_bytes())
+    monkeypatch.setattr(bundle, "REPO", tmp_path)
+    bundle.validate_patches()
+    (target / name).write_bytes(b"modified")
+    with pytest.raises(ValueError, match=name):
+        bundle.validate_patches()
 
 
 def test_tigris_cpu_readiness_checks_all_services_and_optional_export(tmp_path, monkeypatch):
@@ -132,7 +133,7 @@ def test_tigris_cpu_readiness_checks_all_services_and_optional_export(tmp_path, 
     monkeypatch.setenv("CLUSTER", "tigris")
     monkeypatch.setenv("PARSEC_SERVICE_ENVS", str(tmp_path))
     monkeypatch.delenv("RC_TIGRIS_COLMAP_SHA256", raising=False)
-    monkeypatch.setattr(assets, "roots", dict)
+    monkeypatch.setattr(assets, "roots", lambda: {"hub": tmp_path / "hub"})
     monkeypatch.setattr(assets, "selected_paths", lambda _: {})
     probes = {}
 
@@ -143,6 +144,81 @@ def test_tigris_cpu_readiness_checks_all_services_and_optional_export(tmp_path, 
     monkeypatch.setattr(subprocess, "run", run)
     check_cpu(tmp_path, checksums=False)
     assert probes.keys() == SERVICE_IMPORTS.keys()
+    assert "snapshots/0c351dd01ed87e9c1b53cbc748cba10e6187ff3b" in probes["vllm"]
+    assert "snapshots/2a4195faa5e7914c12f2fc601d72c81caf8d2da5" in probes["vllm"]
     assert "import torch, torchvision, depth_anything_3.api" in probes["da3"]
     assert 'export(object(), "colmap", ".")' in probes["da3"]
     assert "COLMAP export requires the optional pycolmap package" in probes["da3"]
+    assert "DA3 benchmarks must report a missing optional Open3D" in probes["da3"]
+
+
+@pytest.mark.skipif(not os.environ.get("BITE_TEST_DA3_WHEEL"), reason="needs the staged wheel and a DA3 interpreter")
+def test_patched_da3_wheel_serves_depth_and_ordered_camera_without_optional_packages(tmp_path):
+    from zipfile import ZipFile
+
+    wheel = tmp_path / "wheel"
+    with ZipFile(os.environ["BITE_TEST_DA3_WHEEL"]) as archive:
+        archive.extractall(wheel)
+    script = """
+import asyncio
+import sys
+from tempfile import SpooledTemporaryFile
+from unittest.mock import patch
+
+import numpy as np
+from PIL import Image
+from fastapi import UploadFile
+
+from scripts.tigris.compare_da3 import HideOptionalPackages
+sys.meta_path.insert(0, HideOptionalPackages())
+from depth_anything_3.api import DepthAnything3
+
+calls = []
+class Model:
+    def to(self, device):
+        return self
+
+    def inference(self, images, *, process_res):
+        calls.append(([im.size for im in images], process_res))
+        views = len(images)
+        from types import SimpleNamespace
+        return SimpleNamespace(depth=np.ones((views, 2, 3)),
+                               intrinsics=np.tile(np.eye(3), (views, 1, 1)),
+                               extrinsics=np.tile(np.eye(4)[:3], (views, 1, 1)))
+
+with patch.object(DepthAnything3, "from_pretrained", return_value=Model()):
+    from openvlharness.services.tools.depth_estimation import server
+
+def image(size):
+    buf = SpooledTemporaryFile(max_size=1024 * 1024)
+    Image.new("RGB", size).save(buf, format="PNG")
+    buf.seek(0)
+    return UploadFile(buf, filename="image.png")
+
+depth = asyncio.run(server.depth(image((19, 31)), colormap="inferno"))
+pose = asyncio.run(server.pose([image((18, 24)), image((32, 25))]))
+assert depth["depth_shape"] == [2, 3] and depth["depth_map_base64"]
+assert pose["num_images"] == 2 and pose["image_sizes"] == [[24, 18], [25, 32]]
+assert calls == [([(19, 31)], 31), ([(18, 24), (32, 25)], 32)]
+assert {"open3d", "pycolmap"}.isdisjoint(sys.modules)
+from depth_anything_3.utils.export import export
+try:
+    export(object(), "colmap", ".")
+except RuntimeError as exc:
+    assert "optional pycolmap package" in str(exc)
+else:
+    raise AssertionError("COLMAP unexpectedly ran")
+try:
+    import depth_anything_3.bench
+except RuntimeError as exc:
+    assert "optional Open3D package" in str(exc)
+else:
+    raise AssertionError("DA3 benchmark unexpectedly loaded")
+"""
+    subprocess.run(
+        [os.environ.get("BITE_TEST_DA3_PYTHON", sys.executable), "-u", "-c", script],
+        check=True, cwd=ROOT, timeout=60,
+        env={**os.environ, "PYTHONPATH": f"{wheel}:{ROOT}", "CUDA_VISIBLE_DEVICES": "",
+             "MPLCONFIGDIR": str(tmp_path / "matplotlib"), "HF_HUB_OFFLINE": "1",
+             "DEPTH_ESTIMATION_DEVICE": "cpu", "OMP_NUM_THREADS": "2", "OPENBLAS_NUM_THREADS": "2"},
+    )

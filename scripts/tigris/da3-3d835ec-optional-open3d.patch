@@ -1,0 +1,43 @@
+diff --git a/pyproject.toml b/pyproject.toml
+index a8dd80b..dc40660 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -22,7 +22,6 @@ dependencies = [
+     "numpy<2",
+     "opencv-python",
+     "xformers",
+-    "open3d",
+     "fastapi",
+     "uvicorn",
+     "requests",
+@@ -44,7 +43,8 @@ dependencies = [
+ app = ["gradio>=5", "pillow>=9.0"] # requires that python3>=3.10
+ gs = ["gsplat @ git+https://github.com/nerfstudio-project/gsplat.git@0b4dddf04cb687367602c01196913cde6a743d70"]
+ colmap = ["pycolmap"]
+-all = ["depth-anything-3[app,gs,colmap]"]
++benchmark = ["open3d"]
++all = ["depth-anything-3[app,gs,colmap,benchmark]"]
+ 
+ 
+ [project.scripts]
+diff --git a/src/depth_anything_3/bench/__init__.py b/src/depth_anything_3/bench/__init__.py
+index 664ee41..18af546 100644
+--- a/src/depth_anything_3/bench/__init__.py
++++ b/src/depth_anything_3/bench/__init__.py
+@@ -30,6 +30,16 @@ Supported evaluation modes:
+ - recon_posed: 3D reconstruction with ground truth poses
+ """
+ 
++try:
++    import open3d as _open3d
++except ModuleNotFoundError as exc:
++    if exc.name != "open3d":
++        raise
++    raise RuntimeError(
++        "DA3 benchmark evaluation requires the optional Open3D package "
++        "(install depth-anything-3[benchmark])"
++    ) from exc
++
+ from depth_anything_3.bench.registries import MV_REGISTRY, MONO_REGISTRY
+ 
+ 

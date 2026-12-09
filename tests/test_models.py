@@ -460,6 +460,22 @@ class ModelContextTests(unittest.TestCase):
         self.assertEqual(model._ensure_context_fits(messages, ["tool"], "auto"), (["tool"], "auto"))
         self.assertEqual(len(messages[0]["content"]), 5000)
 
+    def test_tigris_qwen_counting_uses_the_pinned_snapshot_offline(self):
+        tokenizer = Mock()
+        tokenizer.apply_chat_template.return_value = [1, 2, 3]
+        from_pretrained = Mock(return_value=tokenizer)
+        module = SimpleNamespace(AutoTokenizer=SimpleNamespace(from_pretrained=from_pretrained))
+        revision = load_profile("qwen3-vl-8b-instruct")["raw_trace_tokenizer_revision"]
+        snapshot = f"/shared/models/snapshots/{revision}"
+        with (patch.dict("sys.modules", {"transformers": module}),
+              patch.dict("os.environ", {"PARSEC_TIGRIS_QWEN_SNAPSHOT": snapshot})):
+            for raw_trace in (False, True):
+                model = adapter(return_token_ids=raw_trace)
+                model.max_context_length = 131072
+                model.load_tokenizer()
+                self.assertTrue(model.counting_available)
+                from_pretrained.assert_called_with(snapshot, local_files_only=True)
+
     def test_unrenderable_chat_template_disables_counting_with_warning(self):
         def load(tokenizer):
             model = adapter()

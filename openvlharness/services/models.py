@@ -3,13 +3,17 @@ import copy as cp
 import difflib
 import json
 import logging
+import os
 import re
 from importlib.resources import files
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
+
 import requests
 import yaml
-from .http import retry_with_exponential_backoff, raise_for_status_with_detail
+
+from .http import raise_for_status_with_detail, retry_with_exponential_backoff
 from .raw_trace import RawTraceExportError, build_raw_trace_from_tokens
 
 
@@ -247,10 +251,15 @@ class ModelAdapter:
             try:
                 from transformers import AutoTokenizer
                 options = ({"revision": self.profile["raw_trace_tokenizer_revision"]} if self.raw_trace_enabled else {})
-                try:
-                    self._tokenizer = AutoTokenizer.from_pretrained(self.model, local_files_only=True, **options)
-                except OSError:
-                    self._tokenizer = AutoTokenizer.from_pretrained(self.model, **options)
+                snapshot = (os.environ.get("PARSEC_TIGRIS_QWEN_SNAPSHOT")
+                            if self.model == "Qwen/Qwen3-VL-8B-Instruct" else None)
+                if snapshot and (not options or options["revision"] == Path(snapshot).name):
+                    self._tokenizer = AutoTokenizer.from_pretrained(snapshot, local_files_only=True)
+                else:
+                    try:
+                        self._tokenizer = AutoTokenizer.from_pretrained(self.model, local_files_only=True, **options)
+                    except OSError:
+                        self._tokenizer = AutoTokenizer.from_pretrained(self.model, **options)
             except (ImportError, OSError, ValueError) as exc:
                 if self.raw_trace_enabled:
                     raise RawTraceExportError("tokenizer_unavailable", f"Raw trace export requires the matching tokenizer for {self.model}; install openvlharness[qwen] and cache the registered revision.") from exc

@@ -1,5 +1,6 @@
 """Job-local service startup, endpoint ownership, telemetry and cleanup."""
 
+import base64
 import json
 import os
 import signal
@@ -13,6 +14,7 @@ from pathlib import Path
 from openvlharness.parsec_vl.agentic import services
 from openvlharness.parsec_vl.agentic.checkpoints import atomic_write_json
 from openvlharness.parsec_vl.agentic.run_identity import REPO, utc_now
+from scripts.sporc import assets
 from scripts.sporc.gpus import compute_apps
 
 AGENT_CONFIG = "configs/parsec_vl/experiments/agent_local_tools.yaml"
@@ -42,6 +44,17 @@ def signal_group(leader: int, sig: int) -> None:
             pass
 
 
+def loaded_cuda_libraries(pid: int) -> list[str]:
+    prefixes = ("libcuda", "libcublas", "libcudnn", "libcufft", "libcufile", "libcurand", "libcusolver",
+                "libcusparse", "libnccl", "libnv", "libtorch_cuda")
+    try:
+        maps = Path(f"/proc/{pid}/maps").read_text()
+    except (FileNotFoundError, PermissionError):
+        return []
+    paths = {line.split(maxsplit=5)[-1] for line in maps.splitlines()}
+    return sorted(path for path in paths if path.startswith("/") and Path(path).name.startswith(prefixes))
+
+
 class Supervisor:
     def __init__(self, output: Path, runtime: Path, allocation: list[dict], replicas: dict,
                  memory_fractions: dict | None = None) -> None:
@@ -57,6 +70,23 @@ class Supervisor:
         self.last_telemetry = 0.0
         self.placement = {}
         self.environment = {**os.environ, "PARSEC_SPORC_RUNTIME": str(runtime)}
+        if os.environ.get("CLUSTER") == "tigris":
+            hub = assets.roots()["hub"]
+            self.environment.update(
+                VLLM_NO_USAGE_STATS="1",
+                FLASHINFER_CUBINS_REPOSITORY=(runtime / "offline-cubins").as_uri(),
+                HF_MODULES_CACHE=str(runtime / "hf-modules"),
+                PARSEC_TIGRIS_QWEN_SNAPSHOT=str(assets.model_snapshot(hub, "qwen")),
+                OCR_MODEL_PATH=str(assets.model_snapshot(hub, "ocr")),
+            )
+            if os.environ.get("PARSEC_TIGRIS_LONG_CONTEXT") == "1":
+                for key in (
+                    "VLLM_CACHE_ROOT", "TRITON_CACHE_DIR", "TORCH_EXTENSIONS_DIR",
+                    "FLASHINFER_WORKSPACE_BASE", "HF_MODULES_CACHE", "CUDA_CACHE_PATH",
+                ):
+                    directory = runtime / "cold-cache" / key.lower()
+                    directory.mkdir(parents=True)
+                    self.environment[key] = str(directory)
 
     def __enter__(self):
         self.handlers = {}
@@ -251,6 +281,7 @@ class Supervisor:
     def verify_placement(self) -> None:
         observed = compute_apps()
         report = {}
+        capture_libraries = os.environ.get("CLUSTER") == "tigris" and os.environ.get("PARSEC_TIGRIS_LONG_CONTEXT") == "1"
         for name, (proc, _, slot) in self.service_processes.items():
             members = process_group(proc.pid)
             matches = [{"pid": pid, "uuid": uuid} for pid, uuid in observed if pid in members]
@@ -258,6 +289,10 @@ class Supervisor:
             report[name] = {"expected": sorted(expected), "app_records": matches, "correct": {
                 match["uuid"] for match in matches
             } == expected}
+            if capture_libraries:
+                report[name]["loaded_cuda_libraries"] = {
+                    str(match["pid"]): loaded_cuda_libraries(match["pid"]) for match in matches
+                }
         atomic_write_json(self.output / "placement.json", report)
         failed = [name for name, rec in report.items() if not rec["correct"]]
         if failed:
@@ -289,15 +324,30 @@ def verify_replica(replica: str, path: Path) -> None:
             from transformers import AutoTokenizer
 
             model_id = cfg["model"]["served_model"]
-            tokenizer = AutoTokenizer.from_pretrained(model_id, local_files_only=True)
-            token = tokenizer.encode(" a", add_special_tokens=False)[0]
-            length = cfg["model"]["max_model_len"] - 32
-            status, payload = services.http(os.environ["MODEL_BASE_URL"] + "/completions", {
-                "model": model_id, "prompt": [token] * length, "max_tokens": 1, "temperature": 0,
+            tokenizer = AutoTokenizer.from_pretrained(os.environ["PARSEC_TIGRIS_QWEN_SNAPSHOT"], local_files_only=True)
+            if len(tokenizer.encode(" a" * 256, add_special_tokens=False)) != 256:
+                raise RuntimeError("Qwen tokenizer no longer yields one token per synthetic repeat")
+            limit = cfg["model"]["max_model_len"]
+            overhead = model["multimodal"]["prompt_tokens"]
+            if not isinstance(overhead, int) or not 0 < overhead < limit - 1024:
+                raise RuntimeError("Missing prompt token count for the short multimodal request")
+            length = limit - overhead - 128
+            image = Path(images["single"])
+            mime = "image/png" if image.suffix.lower() == ".png" else "image/jpeg"
+            encoded = base64.b64encode(image.read_bytes()).decode()
+            status, payload = services.http(os.environ["MODEL_BASE_URL"] + "/chat/completions", {
+                "model": model_id,
+                "messages": [{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}},
+                    {"type": "text", "text": " a" * length + "\nDescribe this image briefly."},
+                ]}],
+                "max_tokens": 1,
+                "temperature": 0,
             }, timeout=900)
             actual = (payload.get("usage") or {}).get("prompt_tokens") if isinstance(payload, dict) else None
-            return {"status": status, "prompt_tokens": actual, "required": length,
-                    "ok": status == 200 and actual == length}
+            choices = payload.get("choices", []) if isinstance(payload, dict) else []
+            return {"status": status, "prompt_tokens": actual, "model_limit": limit, "modality": "text+image",
+                    "ok": status == 200 and bool(choices) and isinstance(actual, int) and limit - 1024 <= actual < limit}
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             context = pool.submit(context_request)

@@ -54,12 +54,19 @@ from importlib.util import find_spec
 from depth_anything_3.utils.export import export
 
 assert find_spec("pycolmap") is None, "Unexpected PyCOLMAP in the locked TIGRIS environment"
+assert find_spec("open3d") is None, "Unexpected Open3D in the locked TIGRIS environment"
 try:
     export(object(), "colmap", ".")
 except RuntimeError as exc:
     assert str(exc) == "COLMAP export requires the optional pycolmap package", str(exc)
 else:
     raise RuntimeError("COLMAP export must reject a missing optional PyCOLMAP")
+try:
+    import depth_anything_3.bench
+except RuntimeError as exc:
+    assert "requires the optional Open3D package" in str(exc), str(exc)
+else:
+    raise RuntimeError("DA3 benchmarks must report a missing optional Open3D")
 """
 
 
@@ -79,15 +86,26 @@ def checked_job() -> tuple[int, Path]:
 
 
 def check_cpu(output: Path, *, checksums: bool) -> None:
-    for component, code in SERVICE_IMPORTS.items():
-        if os.environ.get("CLUSTER") == "tigris" and component == "da3":
-            code += TIGRIS_DA3_EXPORT_CHECK
-        python = Path(os.environ["PARSEC_SERVICE_ENVS"]) / component / "bin/python"
-        subprocess.run([str(python), "-c", code], check=True, timeout=180)
     root = assets.roots()
     if checksums:
         manifest = REPO / "data" / "sporc-assets.json"
         assets.verify_manifest(root, manifest)
+    tigris = os.environ.get("CLUSTER") == "tigris"
+    for component, code in SERVICE_IMPORTS.items():
+        if tigris and component == "da3":
+            code += TIGRIS_DA3_EXPORT_CHECK
+        if tigris and component == "vllm":
+            qwen = str(assets.model_snapshot(root["hub"], "qwen"))
+            ocr = str(assets.model_snapshot(root["hub"], "ocr"))
+            code += f"""
+from transformers import AutoProcessor, AutoTokenizer
+AutoTokenizer.from_pretrained({qwen!r}, local_files_only=True)
+AutoTokenizer.from_pretrained({ocr!r}, local_files_only=True, trust_remote_code=True)
+AutoProcessor.from_pretrained({qwen!r}, local_files_only=True)
+AutoProcessor.from_pretrained({ocr!r}, local_files_only=True, trust_remote_code=True)
+"""
+        python = Path(os.environ["PARSEC_SERVICE_ENVS"]) / component / "bin/python"
+        subprocess.run([str(python), "-c", code], check=True, timeout=180)
     selected = assets.selected_paths(root)
     atomic_write_json(output / "assets.json", {group: {"root": str(root[group]), "files": len(paths)}
                     for group, paths in selected.items()})
@@ -335,6 +353,8 @@ def main(argv=None) -> int:
         parser.error("--experiments requires a planned main or complete supplementary campaign")
     expected, output = checked_job()
     cluster = os.environ["CLUSTER"]
+    if cluster == "tigris":
+        os.environ["PARSEC_TIGRIS_QWEN_SNAPSHOT"] = str(assets.model_snapshot(assets.roots()["hub"], "qwen"))
     if args.prepare_shards and (cluster != "tigris" or not has_campaign or args.full_dataset):
         parser.error("--prepare-shards applies only to the full planned TIGRIS campaigns")
     if args.prepare_shards in (2, 4) and not args.comparability:
@@ -362,13 +382,26 @@ def main(argv=None) -> int:
         return 0
     devices = gpus.job_allocation()
     assets.selected_paths(assets.roots())
+    if cluster == "tigris" and args.action == "smoke":
+        from scripts.tigris.platform_probe import check_cpu_abi, collect
+
+        platform_record = collect(gpu=True)
+        atomic_write_json(output / "platform.json", platform_record)
+        check_cpu_abi(platform_record)
+        if (platform_record["cuda_driver_api"] or 0) < 12090:
+            raise RuntimeError("The CUDA driver on this GH200 does not expose the CUDA 12.9 API")
     gpu = gpus.probe(devices)
     runtimes = gpus.torch_probes(devices)
     deployment, replicas = ("four_gpu_replicated", {"A": (2, 3), "B": (0, 1)}) if expected == 4 else (
         "two_gpu_shared", {"A": (0, 1)})
     memory_fractions = {}
     if cluster == "tigris":
+        from scripts.tigris.bundle import TORCH
+
         deployment, replicas = "tigris_gh200_colocated", {"A": (0, 0)}
+        if (runtimes["vllm"]["torch"] != TORCH["torch"] or runtimes["vllm"]["cuda"] != "12.9"
+                or runtimes["vllm"]["cuda_runtime_api"] != 12090):
+            raise RuntimeError("TIGRIS vLLM/OCR requires the locked CUDA 12.9 PyTorch build")
         memory = gpu["mapping"][0]["memory_mib"]
         # Keep absolute vLLM budgets at least as large as the working split-GPU PI settings.
         memory_fractions = {"qwen": round(44 * 1024 / memory, 6), "ocr": round(13 * 1024 / memory, 6)}

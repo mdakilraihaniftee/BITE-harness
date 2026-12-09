@@ -27,7 +27,7 @@ case "$service" in
     export VLLM_WORKER_MULTIPROC_METHOD=spawn
     IFS=, read -ra devices <<< "$CUDA_VISIBLE_DEVICES"
     exec "$PARSEC_SERVICE_ENVS/vllm/bin/python" -m vllm.entrypoints.openai.api_server \
-      --model Qwen/Qwen3-VL-8B-Instruct \
+      --model "${PARSEC_TIGRIS_QWEN_SNAPSHOT:-Qwen/Qwen3-VL-8B-Instruct}" \
       --served-model-name Qwen/Qwen3-VL-8B-Instruct \
       --host 127.0.0.1 --port 8222 --tensor-parallel-size "${#devices[@]}" \
       --dtype bfloat16 --max-model-len "${QWEN_CONTEXT_LENGTH:-168000}" \

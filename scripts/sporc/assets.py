@@ -27,6 +27,11 @@ def roots():
     }
 
 
+def model_snapshot(hub: Path, name: str) -> Path:
+    repo, revision = MODELS[name]
+    return hub / ("models--" + repo.replace("/", "--")) / "snapshots" / revision
+
+
 def selected_paths(root: dict[str, Path]) -> dict[str, set[Path]]:
     paths = {group: set() for group in root}
     for name in ("FINAL_NUMBERS_FREEZE.json", "FINAL_CLAIMS.json"):
@@ -46,8 +51,8 @@ def selected_paths(root: dict[str, Path]) -> dict[str, set[Path]]:
     paths["data"].update(p for p in (root["data"] / "GLIP").rglob("*") if p.is_file())
 
     for name, (repo, revision) in MODELS.items():
-        base = root["hub"] / ("models--" + repo.replace("/", "--"))
-        snapshot = base / "snapshots" / revision
+        snapshot = model_snapshot(root["hub"], name)
+        base = snapshot.parent.parent
         ref = base / "refs/main"
         if not ref.is_file() or ref.read_text().strip() != revision:
             raise RuntimeError(f"{repo} requires an offline main ref at {revision}: {ref}")
