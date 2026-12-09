@@ -1,6 +1,7 @@
 """TIGRIS logic exercised without Slurm or GPU resources."""
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from openvlharness.parsec_vl.agentic.checkpoints import (
 from openvlharness.parsec_vl.agentic.replicas import deployment, deployment_for_gpus
 from openvlharness.parsec_vl.agentic.run_identity import fingerprint
 from scripts.sporc.gpus import allocation
+from scripts.sporc.run import SERVICE_IMPORTS, check_cpu
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -109,14 +111,38 @@ def test_jsonl_append_preserves_next_record_after_torn_utf8(tmp_path):
     assert read_jsonl(path) == [{"_corrupt_line": 1}, {"answer": "next"}]
 
 
-def test_wheel_gate_checks_target_tag_and_digest(tmp_path):
-    from hashlib import sha256
+def test_installer_rejects_a_changed_da3_patch_before_build(tmp_path):
+    source = ROOT / "scripts/tigris"
+    install = tmp_path / "install.sh"
+    shutil.copyfile(source / install.name, install)
+    patch = tmp_path / "da3-3d835ec-lazy-colmap.patch"
+    patch.write_bytes((source / patch.name).read_bytes() + b"modified")
 
-    payload = b"test-wheel"
-    wheel = tmp_path / "pycolmap-4.2.1-cp311-cp311-linux_aarch64.whl"
-    wheel.write_bytes(payload)
-    cmd = ["bash", str(ROOT / "scripts/tigris/verify_wheel.sh"), str(wheel), sha256(payload).hexdigest()]
-    assert subprocess.run(cmd, capture_output=True, check=False).returncode == 0
-    assert subprocess.run([*cmd[:-1], "0" * 64], capture_output=True, check=False).returncode != 0
-    foreign = wheel.rename(wheel.with_name(wheel.name.replace("aarch64", "x86_64")))
-    assert subprocess.run([*cmd[:2], str(foreign), cmd[-1]], capture_output=True, check=False).returncode != 0
+    result = subprocess.run(
+        ["bash", str(install), "unused-uv", str(tmp_path), "--preflight"],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode != 0
+    assert f"{patch}: FAILED" in result.stdout
+
+
+def test_tigris_cpu_readiness_checks_all_services_and_optional_export(tmp_path, monkeypatch):
+    from scripts.sporc import assets
+
+    monkeypatch.setenv("CLUSTER", "tigris")
+    monkeypatch.setenv("PARSEC_SERVICE_ENVS", str(tmp_path))
+    monkeypatch.delenv("RC_TIGRIS_COLMAP_SHA256", raising=False)
+    monkeypatch.setattr(assets, "roots", dict)
+    monkeypatch.setattr(assets, "selected_paths", lambda _: {})
+    probes = {}
+
+    def run(cmd, *, check, timeout):
+        assert check and timeout > 0
+        probes[Path(cmd[0]).parent.parent.name] = cmd[2]
+
+    monkeypatch.setattr(subprocess, "run", run)
+    check_cpu(tmp_path, checksums=False)
+    assert probes.keys() == SERVICE_IMPORTS.keys()
+    assert "import torch, torchvision, depth_anything_3.api" in probes["da3"]
+    assert 'export(object(), "colmap", ".")' in probes["da3"]
+    assert "COLMAP export requires the optional pycolmap package" in probes["da3"]

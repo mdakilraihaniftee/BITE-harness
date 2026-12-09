@@ -61,7 +61,7 @@ Compare the checkout SHA to the reviewed publication SHA before setup. For a pri
 
 ## 3. Build the ARM64 environment and validate shared assets
 
-Run setup on a compute node. First inspect accessible ARM64 artifacts and environments from step 1. A verified package cache or a reviewed wheel is reusable. rc-kit creates its own environment under `$HOME/venvs/BITE-harness-tigris` and does not mutate another project's environment. It shares the immutable asset cache with SPORC and uses the TIGRIS uv and native caches.
+Run setup on a compute node. First inspect accessible ARM64 artifacts and environments from step 1. A verified package cache is reusable. rc-kit creates its own environment under `$HOME/venvs/BITE-harness-tigris` and does not mutate another project's environment. It shares the immutable asset cache with SPORC and uses the TIGRIS uv and native caches.
 
 ```bash
 export RC_CLUSTER=tigris RC_ACCOUNT=defake
@@ -81,55 +81,11 @@ prep_job=$(RC_CPUS=8 RC_MEM=32G submit_tigris prep)
 bash rc/wait.sh "$prep_job"
 ```
 
-This installs the main ARM64 environment and exact-reference solver. The scheduled `prep` verifies the existing `data/sporc-assets.json` manifest against the shared models, datasets and retained evidence. Look in `logs/tigris/parsec/$prep_job-0/assets.json` for the inventory. Use the existing SPORC asset staging instructions only for missing or incompatible files. There are four pinned model revisions and about 38.34 GB of inputs in the PI manifest before shared-cache reuse. [Asset staging and checksums](RIT_SPORC_BICAS_VL_DEPLOYMENT.md#stage-and-verify-assets)
+This installs the main ARM64 environment, all four service environments and the exact-reference solver. The scheduled `prep` verifies the existing `data/sporc-assets.json` manifest against the shared models, datasets and retained evidence. Look in `logs/tigris/parsec/$prep_job-0/assets.json` for the inventory. Use the existing SPORC asset staging instructions only for missing or incompatible files. There are four pinned model revisions and about 38.34 GB of inputs in the PI manifest before shared-cache reuse. [Asset staging and checksums](RIT_SPORC_BICAS_VL_DEPLOYMENT.md#stage-and-verify-assets)
 
-### Resolve the native PyCOLMAP dependency
+### TIGRIS DA3 dependency
 
-PyPI has no Linux ARM64 PyCOLMAP 4.2.1 wheel or source distribution. The RISE 4.2.1 release contains RISC-V wheels for CPython 3.12–3.14. Conda-forge has an ARM64 CPU build for CPython 3.11 that requires its own native dependency set. Its use in the pinned DA3 process remains unqualified. [PyCOLMAP 4.2.1 artifacts](https://pypi.org/project/pycolmap/4.2.1/#files) · [RISE wheel release](https://github.com/riseproject-dev/python-wheels/releases/tag/pycolmap-v4.2.1-20260930194831) · [Conda-forge package](https://anaconda.org/conda-forge/pycolmap)
-
-The benchmark depth and camera paths call DA3 inference with no export directory. A lazy COLMAP export patch is available for separate review. This checkout's GPU installer requires an exact PyCOLMAP 4.2.1 wheel. The native build can disable COLMAP's separate CUDA, GUI and ONNX features while keeping DA3's CUDA path and model settings. [DA3 upstream proposal](https://github.com/ByteDance-Seed/Depth-Anything-3/pull/110/files) · [COLMAP 4.2.1 source](https://github.com/colmap/colmap/releases/tag/4.2.1)
-
-Look for a reviewed existing ARM64 build of COLMAP `bd1fcf654d2dd8fefa1466999c190a246f83f4b9` first. A local wheel should include its source SHA, build flags, toolchain/runtime dependencies and SHA-256. If an official or institutional container is proposed instead, review the complete Python/CUDA and package versions before treating it as the same deployment. No container or substitute has been qualified.
-
-If the preceding dependency options cannot be qualified and the native COLMAP dependencies are available through RIT modules or an approved prefix, run the following once on a TIGRIS CPU node. The project-level CMake installation is required before building the Python bindings. Set the approved dependency prefix through `CMAKE_PREFIX_PATH` if your environment uses one. This source build has not been run on TIGRIS. [COLMAP build dependencies](https://colmap.github.io/install.html)
-
-```bash
-export COLMAP_BUILD_ROOT="$base/.cache/native/BITE-harness/tigris/colmap-4.2.1"
-export COLMAP_PYTHON="$rc_python"
-srun --account=defake --partition=tigris --nodes=1 --ntasks=1 --cpus-per-task=12 \
-  --mem=64G --time=03:00:00 bash -s <<'BASH'
-set -euo pipefail
-mkdir -p "$COLMAP_BUILD_ROOT"
-src="$COLMAP_BUILD_ROOT/source"
-prefix="$COLMAP_BUILD_ROOT/prefix"
-if [[ ! -d "$src" ]]; then
-  git clone --depth 1 --branch 4.2.1 https://github.com/colmap/colmap.git "$src"
-fi
-test "$(git -C "$src" rev-parse HEAD)" = bd1fcf654d2dd8fefa1466999c190a246f83f4b9
-cmake -S "$src" -B "$COLMAP_BUILD_ROOT/build" -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" \
-  -DCUDA_ENABLED=OFF -DONNX_ENABLED=OFF -DGUI_ENABLED=OFF -DOPENGL_ENABLED=OFF
-cmake --build "$COLMAP_BUILD_ROOT/build" --parallel 12
-cmake --install "$COLMAP_BUILD_ROOT/build"
-CMAKE_PREFIX_PATH="$prefix${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}" \
-  "$HOME/.local/uv-tigris/uv" build "$src" --python "$COLMAP_PYTHON" \
-  --wheel --out-dir "$COLMAP_BUILD_ROOT/wheels"
-sha256sum "$COLMAP_BUILD_ROOT"/wheels/pycolmap-4.2.1-*_aarch64.whl
-BASH
-```
-
-Export the reviewed artifact path and recorded hash on subsequent submissions. These values select the full ARM environment and pin its rc-kit fingerprint. Use the exact wheel digest from the reviewed build receipt. The ARM vLLM environment selects the official CUDA 12.8 PyTorch, torchvision and torchaudio wheels at the existing versions. [PyTorch CUDA 12.8 index](https://download.pytorch.org/whl/cu128/)
-
-```bash
-read -r -p 'Absolute path to reviewed ARM64 PyCOLMAP wheel: ' RC_TIGRIS_COLMAP_WHEEL
-read -r -p 'Reviewed wheel SHA-256: ' RC_TIGRIS_COLMAP_SHA256
-export RC_TIGRIS_COLMAP_WHEEL RC_TIGRIS_COLMAP_SHA256
-bash scripts/tigris/verify_wheel.sh "$RC_TIGRIS_COLMAP_WHEEL" "$RC_TIGRIS_COLMAP_SHA256" &&
-srun --account=defake --partition=tigris --nodes=1 --ntasks=1 --cpus-per-task=8 \
-  --mem=32G --time=02:00:00 bash rc/setup.sh
-```
-
-Repeat `prep` with the full environment to check all service imports, CP-SAT, and checksums. Keeping the artifact and dependency cache avoids rebuilding for later allocations. GPU jobs require the full stamped environment.
+The installer verifies and applies the [approved DA3 patch](../scripts/tigris/da3-3d835ec-lazy-colmap.patch) to upstream commit `3d835ec1a5802d64a8b8b15f817a1ab54809bfe4`. Its SHA-256 is `bc055cc0c9682a61331f74b4f67330320c872b25d86149b701b97ab337a61eae`. It builds the patched Python package and installs it alongside the existing pinned DA3 dependencies. PyCOLMAP is an optional dependency for explicit COLMAP export. `prep` checks ordinary DA3 imports and the explicit error when COLMAP export is requested. The patch, dependency pins and setup files are inputs to the TIGRIS environment stamp.
 
 ## 4. Run one GH200 check and bounded smoke
 
@@ -287,13 +243,13 @@ After the essential program passes, an explicitly scoped `remaining --prepare-sh
 
 Compare the measured remaining preparation and queue times, then estimate `slowest shard = max(queue start + initialization + remaining assignments / measured rate)`. Add the longer of the CPU branch and physical branch, then add merge and verification time. Compute a separate estimate for supplementary. Use the frozen sharding population and per-experiment rates where available. Prefer the ready platform with the lowest estimated completion time for the complete scientific population.
 
-PI is the established L40S baseline. GPUs 0–2 were occupied in the latest local check. SPORC A100 remains a fallback after its own memory and native validation. An H100 configuration needs confirmed account access, separate hardware gating and its own validated E0. TIGRIS becomes a candidate once PyCOLMAP, the colocated smoke and the planned worker count pass their respective gates. If the reviewed wheel is unavailable or the bounded build and fit check outlast the earliest validated alternative, use that alternative. Preserve the original hardware identity when resuming a physical campaign. [Validation and decision matrix](RIT_TIGRIS_BICAS_VL_VALIDATION.md)
+PI is the established L40S baseline. GPUs 0–2 were occupied in the latest local check. SPORC A100 remains a fallback after its own memory and native validation. An H100 configuration needs confirmed account access, separate hardware gating and its own validated E0. TIGRIS becomes a candidate after native setup, the colocated smoke and compatible E0. If PI clears sooner and its estimated finish is earlier, use PI after production approval. Preserve the original hardware identity when resuming a physical campaign. [Validation and decision matrix](RIT_TIGRIS_BICAS_VL_VALIDATION.md)
 
 ## Fast execution catalog for a fresh TIGRIS install
 
-Run each block in order. Use the researcher's interactive SSH and Duo session. Begin with one physical smoke, then submit independent E0 profiles concurrently if the account permits four single-GPU jobs. Campaign preparation and workers require the researcher's production approval after the smoke and profile checks.
+Use the researcher's interactive SSH and Duo session. After the exact checkout is ready, run CPU setup, asset staging, and Slurm inventory in parallel from separate terminals. Run `prep` after both setup and staging finish. Begin GPU work with one bounded smoke, then submit the independent E0 profiles together. Campaign preparation and workers require the researcher's production approval after the smoke and profile checks.
 
-### 1. Clone and inspect availability on TIGRIS
+### 1. Clone the reviewed commit on TIGRIS
 
 ```bash
 ssh ai5377@tigris.rc.rit.edu
@@ -307,40 +263,81 @@ read -r -p 'Published deployment commit SHA: ' release
 
 fresh_checkout() {
   [[ "$release" =~ ^[0-9a-f]{40}$ ]] || return 1
-  if [[ ! -e "$checkout" ]]; then git clone --branch icaps_27 -- "$repo_url" "$checkout" || return; fi
+  if [[ ! -e "$checkout" ]]; then
+    git clone --branch icaps_27 -- "$repo_url" "$checkout" &&
+      git -C "$checkout" merge-base --is-ancestor "$release" origin/icaps_27 &&
+      git -C "$checkout" checkout --detach "$release" || return
+  fi
   cd "$checkout" &&
     test "$(git rev-parse HEAD)" = "$release" &&
     test -z "$(git status --porcelain --untracked-files=no)"
 }
-fresh_checkout
+fresh_checkout && git rev-parse HEAD
+```
 
+Continue from the exact reviewed SHA. For a private GitHub repository, use your approved read-only GitHub endpoint as `repo_url`.
+
+### 2. Inspect allocated GPUs and estimate Slurm starts
+
+```bash
+base=/shared/rc/defake/agentic_security
+checkout="$base/BITE-harness"
+qos=coll_golisano_college_of_computing_and_information_sciences
 hostname; uname -m; getconf GNU_LIBC_VERSION
 my-accounts
-sinfo -N -p tigris -o '%N %t %c %m %G %E'
+scontrol show partition tigris
+sinfo -h -N -p tigris -O NodeHost:24,StateComplete:22,CPUsState:16,Memory:12,Gres:36,GresUsed:40
 squeue --me --start
-sacctmgr -nP show assoc user="$USER" account=defake format=Account,Partition,QOS,MaxTRES,MaxSubmitJobs,MaxWall
-sacctmgr -nP show qos format=Name,MaxWall,MaxTRESPU,MaxJobsPU,MaxSubmitJobsPU
+sacctmgr -nP show assoc user="$USER" account=defake format=Account,Partition,QOS,GrpTRES,MaxTRES,MaxJobs,MaxSubmitJobs,MaxWall
+sacctmgr -nP show qos name="$qos" format=Name,MaxWall,GrpTRES,MaxTRESPU,MaxJobsPU,MaxSubmitJobsPU
 ls -ld "$base" "$checkout" "$base/.cache/huggingface/hub" "$HOME/venvs"
 df -h "$base" "$HOME"
-for slots in 1 2 4; do
-  array=()
-  if ((slots > 1)); then array=(--array="0-$((slots - 1))%$slots"); fi
-  sbatch --test-only --account=defake --partition=tigris --nodes=1 --ntasks=1 \
-    --cpus-per-task=16 --mem=128G --gres=gpu:gh200:1 --time=12:00:00 "${array[@]}" --wrap=true
+for wall in 01:30:00 03:00:00 12:00:00; do
+  for slots in 1 2 4; do
+    args=(--test-only --account=defake --partition=tigris --qos="$qos" \
+      --cpus-per-task=16 --mem=128G --gres=gpu:gh200:1 --time="$wall")
+    printf 'Testing %s independent GH200 request(s), wall time %s\n' "$slots" "$wall"
+    if ((slots == 1)); then
+      sbatch "${args[@]}" --nodes=1 --ntasks=1 --wrap=true
+    elif ! sbatch "${args[@]}" --nodes=1 --ntasks=1 --array="0-$((slots - 1))%$slots" --wrap=true; then
+      printf 'Checking simultaneous %s-node feasibility\n' "$slots"
+      sbatch "${args[@]}" --nodes="$slots" --ntasks="$slots" --ntasks-per-node=1 --wrap=true
+    fi
+  done
 done
 ```
 
-The array asks Slurm to model one GH200 per task. Test mode does not reserve resources or guarantee independent start times. If the site rejects test arrays, use the one-job test and inspect account concurrency with `sacctmgr`. Continue only from the exact reviewed checkout. For a private GitHub repository, substitute your approved read-only GitHub endpoint.
+Check `GresUsed` on mixed nodes and use `scontrol show node NODE` to inspect a candidate node's configured and allocated TRES. The three request lengths cover smoke, full E0, and workers. Slurm test mode returns a feasibility estimate for a request without submitting a job. The array requests one GH200 per task. A returned time is a scheduler estimate, and the multi-node fallback estimates simultaneous availability. Independent starts can only be observed from the individual jobs after submission. Use the association and QoS limits to check whether four jobs can run together. [Slurm test mode](https://slurm.schedmd.com/sbatch.html#OPT_test-only) · [Slurm allocated GRES fields](https://slurm.schedmd.com/sinfo.html#OPT_GresUsed)
 
-### 2. Stage the pinned inputs from PI
+### 3. Stage the pinned inputs from PI
 
-Open a PI shell for this block. Choose the verified RIT cache root after inspecting the shared refs. An existing cache with incompatible model refs should use the dedicated path described in the asset guide. The scripts create file lists covering only the pinned models, required datasets and retained E05 evidence. Run the transfers with `--dry-run --stats` first when you need to quantify the missing bytes.
+In your TIGRIS shell, inspect the shared model refs and dataset path first. Compare the refs with the pinned revisions in the asset guide. If they differ, use the dedicated cache path below and set the same path as `rit_hf` in the PI terminal. If there is a verified prepared dataset directory on RIT, set the same path as `PARSEC_SPORC_DATA` on TIGRIS and `rit_data` on PI. [Pinned assets and cache inspection](RIT_SPORC_BICAS_VL_DEPLOYMENT.md#stage-and-verify-assets)
+
+```bash
+base=/shared/rc/defake/agentic_security
+export RC_HF_CACHE=${RC_HF_CACHE:-$base/.cache/huggingface}
+for model in models--Qwen--Qwen3-VL-8B-Instruct models--PaddlePaddle--PaddleOCR-VL-1.5 \
+  models--depth-anything--DA3NESTED-GIANT-LARGE models--facebook--sam3; do
+  printf '%s ' "$model"
+  ref="$RC_HF_CACHE/hub/$model/refs/main"
+  if [[ -r "$ref" ]]; then cat "$ref"; else printf 'missing\n'; fi
+done
+# With incompatible shared refs, use this cache for this checkout:
+# export RC_HF_CACHE="$base/.cache/BITE-harness/huggingface"
+```
+
+In a PI shell, prepare the approved file lists and measure what the target needs. `Total transferred file size` estimates the missing content for each group. The CPU `prep` job verifies the destination against the manifest.
 
 ```bash
 cd /home/ai5377/BITE-harness
 stage=$(mktemp -d /tmp/bite-tigris-assets.XXXXXX)
-LMUData="$PWD/data" HF_HUB_CACHE="$PWD/.cache/huggingface/hub" \
-  .venv/bin/python -m scripts.sporc.assets inventory --manifest "$stage/sporc-assets.json"
+verified=/tmp/bite-sporc-assets-verified.json
+if printf '%s  %s\n' 1f937ba2f297218d2ff56b17360db7adb356ffd44440b64f1c87694cb1806586 "$verified" | sha256sum --check --status; then
+  cp "$verified" "$stage/sporc-assets.json"
+else
+  LMUData="$PWD/data" HF_HUB_CACHE="$PWD/.cache/huggingface/hub" \
+    .venv/bin/python -m scripts.sporc.assets inventory --manifest "$stage/sporc-assets.json"
+fi
 for group in data hub retained; do
   .venv/bin/python -m scripts.sporc.assets files --manifest "$stage/sporc-assets.json" \
     --group "$group" > "$stage/$group.files"
@@ -349,30 +346,39 @@ done
 rit=ai5377@tigris.rc.rit.edu
 base=/shared/rc/defake/agentic_security
 checkout="$base/BITE-harness"
-rit_hf="$base/.cache/huggingface"
+rit_hf=${rit_hf:-$base/.cache/huggingface}
+rit_data=${rit_data:-$checkout/data}
 retained=outputs/parsec_vl/icaps2027-capacity/additional-phase4-20261205-r1
-ssh "$rit" "mkdir -p '$checkout/data' '$checkout/$retained' '$rit_hf/hub'"
-rsync -a --ignore-existing --partial-dir=.rsync-partial --files-from="$stage/data.files" data/ "$rit:$checkout/data/"
-rsync -a --ignore-existing --partial-dir=.rsync-partial --files-from="$stage/hub.files" \
-  .cache/huggingface/hub/ "$rit:$rit_hf/hub/"
-rsync -a --ignore-existing --partial-dir=.rsync-partial --files-from="$stage/retained.files" \
-  "$retained/" "$rit:$checkout/$retained/"
-rsync -a --ignore-existing "$stage/sporc-assets.json" "$rit:$checkout/data/"
+ssh "$rit" "mkdir -p '$checkout/data' '$rit_data' '$checkout/$retained' '$rit_hf/hub'"
+transfer_assets() {
+  local -a args=(-a --ignore-existing --partial-dir=.rsync-partial "$@")
+  rsync "${args[@]}" --files-from="$stage/data.files" data/ "$rit:$rit_data/" &&
+    rsync "${args[@]}" --files-from="$stage/hub.files" .cache/huggingface/hub/ "$rit:$rit_hf/hub/" &&
+    rsync "${args[@]}" --files-from="$stage/retained.files" "$retained/" "$rit:$checkout/$retained/" &&
+    rsync "${args[@]}" "$stage/sporc-assets.json" "$rit:$checkout/data/"
+}
+transfer_assets --dry-run --stats
+```
+
+```bash
+transfer_assets
 ```
 
 If `prep` reports a mismatch in a file already present on RIT, use the checksum repair procedure before retrying. [Asset staging and checksums](RIT_SPORC_BICAS_VL_DEPLOYMENT.md#stage-and-verify-assets)
 
-### 3. Install the ARM environment, verify assets, and run the physical smoke
+### 4. Install the complete ARM64 environment on a CPU-only node
 
-Back in your TIGRIS shell, source the common variables and submission helper below. CPU-only setup and `prep` can proceed while PyCOLMAP is being resolved. Before the GPU check, use the approved wheel path and SHA-256 and rerun setup on a CPU node. See the dependency section for the bounded native-build path. The lazy-import compatibility patch is a separate review item and is outside this release's GPU setup.
+Run this in your TIGRIS shell while assets are being staged. Setup builds the approved DA3 package from pinned source and checks all service dependency locks.
 
 ```bash
 cd /shared/rc/defake/agentic_security/BITE-harness
 export RC_CLUSTER=tigris RC_ACCOUNT=defake
+export SBATCH_QOS=coll_golisano_college_of_computing_and_information_sciences
 export RC_HF_CACHE=${RC_HF_CACHE:-/shared/rc/defake/agentic_security/.cache/huggingface}
-rc_python="$HOME/venvs/BITE-harness-tigris/bin/python"
+rc_python="${RC_ENV_ROOT:-$HOME/venvs}/BITE-harness-tigris/bin/python"
 out=outputs/parsec_vl/icaps2027-agentic-experiments
 
+gpu_nodes=$(sinfo -h -N -p tigris -o '%N %G' | awk '$2 ~ /gpu:/ {print $1}' | sort -u | paste -sd, -)
 job() {
   local output status id
   output=$(bash rc/submit.sh "$@" 2>&1); status=$?
@@ -387,22 +393,22 @@ wait_ok() {
   for id in "$@"; do bash rc/wait.sh "$id" || return; done
 }
 setup_tigris() {
-  srun --account=defake --partition=tigris --nodes=1 --ntasks=1 \
+  [[ -n "$gpu_nodes" ]] || { printf 'TIGRIS GPU node inventory is empty\n' >&2; return 1; }
+  srun --account=defake --partition=tigris --qos="$SBATCH_QOS" --exclude="$gpu_nodes" --nodes=1 --ntasks=1 \
     --cpus-per-task=8 --mem=32G --time=02:00:00 bash rc/setup.sh
 }
 
-setup_tigris && prep=$(RC_CPUS=8 RC_MEM=32G job prep) && wait_ok "$prep"
+setup_tigris
 ```
 
-When the approved ARM64 wheel is present:
+### 5. Verify the inputs, then run one bounded GH200 smoke
+
+Run this after asset staging and CPU setup succeed. The smoke runs the CUDA probe on the same GH200 used by the services.
 
 ```bash
-read -r -p 'Absolute path to reviewed ARM64 PyCOLMAP wheel: ' RC_TIGRIS_COLMAP_WHEEL
-read -r -p 'Reviewed SHA-256: ' RC_TIGRIS_COLMAP_SHA256
-export RC_TIGRIS_COLMAP_WHEEL RC_TIGRIS_COLMAP_SHA256
-bash scripts/tigris/verify_wheel.sh "$RC_TIGRIS_COLMAP_WHEEL" "$RC_TIGRIS_COLMAP_SHA256" &&
-  setup_tigris && prep=$(RC_CPUS=8 RC_MEM=32G job prep) && wait_ok "$prep" &&
-  check=$(job check) && wait_ok "$check" &&
+test -n "${gpu_nodes:-}" &&
+  prep=$(RC_GPUS=0 RC_CPUS=8 RC_MEM=32G job prep --exclude="$gpu_nodes") && wait_ok "$prep" &&
+  cat "logs/tigris/parsec/$prep-0/assets.json" &&
   smoke=$(job smoke) && wait_ok "$smoke" &&
   cat "logs/tigris/parsec/$smoke-0/smoke-passed.json"
 ```
@@ -412,12 +418,14 @@ Review `allocation.json`, `verify-A.json`, `gpu.jsonl`, service logs, and `clean
 ```bash
 smoke_logs="logs/tigris/parsec/$smoke-0"
 "$rc_python" -c 'import json, sys; print("Peak sampled MiB", max(int(json.loads(line)["used_mib"]) for line in open(sys.argv[1])))' "$smoke_logs/gpu.jsonl"
+"$rc_python" -c 'import json, sys; v=json.load(open(sys.argv[1])); print(json.dumps({"long_context": v["long_context"], "contention": v["contention"]}, indent=2))' "$smoke_logs/verify-A.json"
 grep -E 'starting (verify-A|smoke-natural|smoke-fixed|audit)' "logs/tigris/BITE-harness-smoke_$smoke.out"
+sacct --jobs "$prep,$smoke" --format=JobID,State,Submit,Start,End,Elapsed,AllocTRES,MaxRSS
 ```
 
-Use the smoke stage timestamps and native-scored result counts to record separate pilot rates for natural and fixed-plan rollouts. Keep their elapsed stage times separate from Slurm wait and service initialization. The memory sampler reports observations every 15 seconds.
+Use the smoke stage timestamps and native-scored result counts to record separate pilot rates for natural and fixed-plan rollouts. Keep their elapsed stage times separate from Slurm wait and service initialization. Record sampled memory and utilization from the 15-second job telemetry and the one-second contention diagnostic. Compare isolated and concurrent tool medians, the reported slowdown decision and the full-context result. If the observed shared-GPU contention makes the logical per-tool pools unsuitable, stop before campaign use and review the scientific assumptions.
 
-### 4. Submit independent E0 profiles together
+### 6. Submit independent E0 profiles together
 
 Set `workers` to 4, 2, or 1 according to actual account capacity. This queues each calibration before waiting on any of them. Use one authoritative E0 after checking the compatibility receipt. If the same node supplied more than one profile, retain the existing receipts and submit a replacement on a distinct node with `--exclude=NODE`. Follow the bounded reprofile rule in the guide if timings disagree.
 
@@ -451,9 +459,11 @@ workers=4
 profile_tigris "$workers"
 ```
 
+Set `workers=2` or `workers=1` if the account limits or start estimates favor a smaller run. Once the first E0 completes, use the measured startup and per-experiment rates to compare the remaining wait for each worker count. Use distinct nodes and the compatibility receipt for the selected count.
+
 For the fallback comparison, check PI with `nvidia-smi`. On SPORC use `sinfo -p sporc,sporc-gpu`, `squeue --me --start`, and `sbatch --test-only --account=defake --partition=sporc-gpu --nodes=1 --ntasks=1 --cpus-per-task=16 --mem=128G --gres=gpu:a100:4 --time=12:00:00 --wrap=true`. Use the authorized GPU partition from your account if it differs. RIT's historical averages do not enter this comparison as current wait estimates.
 
-### 5. Run the approved main, essential, and remaining campaigns
+### 7. Run the approved main, essential, and remaining campaigns
 
 The helper checks preparation before submitting workers, then submits the physical shards independently alongside one CPU job. A failed CPU job or shard stops the helper before merge. After fixing an interrupted shard, resume only that shard and use the restart and merge commands below. A failed merge or audit stops the next campaign.
 
@@ -466,7 +476,7 @@ run_phase() {
   prep=$(RC_TIME=04:00:00 job "exec python scripts/sporc/run.py $phase --run-id $run --profile $profile --prepare-shards $workers ${compare_flags[*]} ${prior[*]}") || return
   wait_ok "$prep" && test -s "$out/$run/tigris_dispatch.json" || return
   cpu=$(RC_GPUS=0 RC_CPUS=8 RC_MEM=32G RC_TIME=04:00:00 job \
-    "exec python scripts/sporc/run.py cpu --run-id $run") || return
+    "exec python scripts/sporc/run.py cpu --run-id $run" --exclude="$gpu_nodes") || return
   for ((i=0; i<workers; i++)); do
     id=$(RC_TIME=12:00:00 job "exec python scripts/sporc/run.py worker --run-id $run --shard-index $i" --no-requeue) || return
     shard_jobs+=("$id")
@@ -477,10 +487,10 @@ run_phase() {
 }
 merge_and_verify() {
   local run="$1" merge audit
-  merge=$(RC_GPUS=0 RC_CPUS=8 RC_MEM=32G RC_TIME=04:00:00 job "exec python scripts/sporc/run.py merge --run-id $run") || return
+  merge=$(RC_GPUS=0 RC_CPUS=8 RC_MEM=32G RC_TIME=04:00:00 job "exec python scripts/sporc/run.py merge --run-id $run" --exclude="$gpu_nodes") || return
   wait_ok "$merge" && test -s "$out/$run/tigris_complete.json" || return
   audit=$(RC_GPUS=0 RC_CPUS=4 RC_MEM=16G job \
-    "exec python scripts/parsec_vl/experiments/audit_results.py --run-dir $out/$run --strict") || return
+    "exec python scripts/parsec_vl/experiments/audit_results.py --run-dir $out/$run --strict" --exclude="$gpu_nodes") || return
   wait_ok "$audit" && cat "$out/$run/VERIFICATION.md"
 }
 
@@ -493,7 +503,7 @@ run_phase main "$main" &&
   run_phase remaining "$remaining" "$main"
 ```
 
-### 6. Monitor, recover and estimate completion
+### 8. Monitor, recover and estimate completion
 
 ```bash
 run="$main"

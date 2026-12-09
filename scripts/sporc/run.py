@@ -49,6 +49,18 @@ solver = cp_model.CpSolver()
 assert solver.solve(model) == cp_model.OPTIMAL and solver.value(x) == 1
 """,
 }
+TIGRIS_DA3_EXPORT_CHECK = """
+from importlib.util import find_spec
+from depth_anything_3.utils.export import export
+
+assert find_spec("pycolmap") is None, "Unexpected PyCOLMAP in the locked TIGRIS environment"
+try:
+    export(object(), "colmap", ".")
+except RuntimeError as exc:
+    assert str(exc) == "COLMAP export requires the optional pycolmap package", str(exc)
+else:
+    raise RuntimeError("COLMAP export must reject a missing optional PyCOLMAP")
+"""
 
 
 def checked_job() -> tuple[int, Path]:
@@ -68,8 +80,8 @@ def checked_job() -> tuple[int, Path]:
 
 def check_cpu(output: Path, *, checksums: bool) -> None:
     for component, code in SERVICE_IMPORTS.items():
-        if os.environ.get("CLUSTER") == "tigris" and not os.environ.get("RC_TIGRIS_COLMAP_SHA256") and component != "ortools":
-            continue
+        if os.environ.get("CLUSTER") == "tigris" and component == "da3":
+            code += TIGRIS_DA3_EXPORT_CHECK
         python = Path(os.environ["PARSEC_SERVICE_ENVS"]) / component / "bin/python"
         subprocess.run([str(python), "-c", code], check=True, timeout=180)
     root = assets.roots()
@@ -348,8 +360,6 @@ def main(argv=None) -> int:
         check_cpu(output, checksums=args.action == "prep")
         print(f"CPU readiness passed, evidence at {output}")
         return 0
-    if cluster == "tigris" and not os.environ.get("RC_TIGRIS_COLMAP_SHA256"):
-        raise RuntimeError("GPU work requires a stamped TIGRIS service environment with a reviewed PyCOLMAP wheel")
     devices = gpus.job_allocation()
     assets.selected_paths(assets.roots())
     gpu = gpus.probe(devices)
