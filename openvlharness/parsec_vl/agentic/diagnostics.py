@@ -48,13 +48,13 @@ def _requests(images: dict[str, str]) -> dict[str, tuple[dict, dict]]:
             "Depth_Estimation_Tool": ({"image_id": "input_image_1"}, single)}
 
 
-def _setup(replica: str, agent_config: str):
+def _setup(replica: str, agent_config: str, work: Path | None = None):
     from . import services as S
     from .live_tools import LiveTools
 
     cfg = S.load()
     os.environ.update(S.replica_env(cfg, replica))
-    images, ids = S._dev_images(REPO / cfg["log_dir"] / "verify" / "_images")
+    images, ids = S._dev_images(work or REPO / cfg["log_dir"] / "verify" / "_images")
     return LiveTools(agent_config), _requests(images), ids, cfg
 
 
@@ -83,8 +83,8 @@ def _concurrent(tools, reqs, names) -> dict[str, dict]:
     return out
 
 
-def contention(replica: str, rounds: int, agent_config: str) -> dict[str, Any]:
-    tools, reqs, ids, _ = _setup(replica, agent_config)
+def contention(replica: str, rounds: int, agent_config: str, *, work: Path | None = None) -> dict[str, Any]:
+    tools, reqs, ids, _ = _setup(replica, agent_config, work)
     sampler = _Sampler()
     sampler.start()
     for n in GPU_TOOLS:                       # warm-up (excluded)

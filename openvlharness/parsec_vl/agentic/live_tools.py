@@ -43,7 +43,7 @@ LIVE_TOOLS = tuple(BACKEND_ENV)
 def _env() -> dict[str, str]:
     values = dict(os.environ)
     path = REPO / ".env"
-    if path.is_file():
+    if os.environ.get("PARSEC_SPORC") != "1" and path.is_file():
         try:
             from dotenv import dotenv_values
 

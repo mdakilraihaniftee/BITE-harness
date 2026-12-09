@@ -72,6 +72,7 @@ class Context:
     replicas: list = field(default_factory=lambda: ["A"])
     replica: str | None = None                # set inside a replica worker process
     concurrent_offline: bool = False          # run CPU-only experiments beside the physical ones
+    reuse_run: Path | None = None             # explicit main-paper source for supplementary reuse
     started: float = field(default_factory=time.monotonic)
     _services: dict | None = None
     _orders: dict = field(default_factory=dict)
@@ -93,7 +94,7 @@ class Context:
         # worker processes, so an index built once at campaign start missed every earlier physical
         # experiment and the controller could not see (or count) cross-experiment reuse.
         if self._reuse is None:
-            self._reuse = ReuseIndex(self.run_dir)
+            self._reuse = ReuseIndex(self.run_dir, source=self.reuse_run)
         else:
             self._reuse.refresh()
         return self._reuse
@@ -126,6 +127,10 @@ class Context:
                 data = read_json(path)
                 if not (data and data.get("estimates")):
                     continue
+                from .run_identity import profile_fingerprint, profile_hardware_error
+
+                if error := profile_hardware_error(data):
+                    raise SystemExit(f"{path}: {error}")
                 comp = data.get("replica_comparability") or {}
                 if comp.get("comparable") is False:
                     raise SystemExit(f"estimates profile {path}: replicas disagree beyond the tolerance "
@@ -142,7 +147,7 @@ class Context:
                     if row.get("source") == "development_profile" and row.get("median_s"):
                         est[tool] = float(row["median_s"])
                         used.append(tool)
-                fp = fingerprint(data["estimates"])
+                fp = profile_fingerprint(data)
                 rel = path.relative_to(REPO) if path.is_relative_to(REPO) else path
                 src = (f"E00 development profiling ({rel}, fingerprint {fp[:12]}; median service time per tool) "
                        f"with priors for unprofiled tools {sorted(set(est) - set(used))}")
@@ -1623,7 +1628,13 @@ def experiment_dir(ctx: Context, exp: Experiment) -> Path:
 
 
 def plan(ctx: Context, eid: str) -> dict[str, Any]:
+    from .run_identity import job_hardware
+
     jobs = live_order(JOBS[eid](ctx))
+    if hardware := job_hardware():
+        for job in jobs:
+            if is_physical(job):
+                job.fp["execution_hardware"] = hardware["fingerprint"]
     reuse = ctx.reuse()
     exp_dir = experiment_dir(ctx, EXPERIMENTS[eid])
     done = {r.get("rollout_key") for r in read_jsonl(exp_dir / "raw_results.jsonl")}

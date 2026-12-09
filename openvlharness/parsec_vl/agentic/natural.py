@@ -65,15 +65,17 @@ def profile_estimates(path: str | os.PathLike | None) -> dict[str, Any]:
     if not path:
         return {"medians": {}, "fingerprint": None, "profile": None}
     from .checkpoints import read_json
-    from .run_identity import fingerprint
+    from .run_identity import profile_fingerprint, profile_hardware_error
 
     data = read_json(Path(path)) or {}
     rows = data.get("estimates") or {}
     if not rows:
         raise ValueError(f"estimates profile {path} has no estimates")
+    if error := profile_hardware_error(data):
+        raise ValueError(f"{path}: {error}")
     medians = {t: float(r["median_s"]) for t, r in rows.items()
                if r.get("source") == "development_profile" and r.get("median_s")}
-    return {"medians": medians, "fingerprint": fingerprint(rows), "profile": str(path)}
+    return {"medians": medians, "fingerprint": profile_fingerprint(data), "profile": str(path)}
 
 
 def _phase4_executor_class(profile: dict[str, Any] | None = None):

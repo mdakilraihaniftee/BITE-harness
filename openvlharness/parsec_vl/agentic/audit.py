@@ -78,7 +78,11 @@ def audit_experiment(run_dir: Path, exp_dir: Path, eid: str, rows: list[dict] | 
     for r in rows:
         if r["status"] in BLOCKED_STATUSES or not r.get("trace_path"):
             continue
-        trace = read_json(run_dir / r["trace_path"])
+        source = (r.get("reused_from") or {}).get("run_id")
+        trace_root = run_dir
+        if source and source not in (run_dir.name, ".", "..") and Path(source).name == source:
+            trace_root = run_dir.parent / source
+        trace = read_json(trace_root / r["trace_path"])
         if not trace or trace.get("timeline") is None:
             continue
         traced += 1

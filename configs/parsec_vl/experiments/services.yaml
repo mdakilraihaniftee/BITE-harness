@@ -35,6 +35,11 @@ default_deployment: four_gpu_replicated
 # Deployments (configurations of the physical execution architecture). Measurements from different
 # deployments are never pooled: every record carries the deployment and replica identity.
 deployments:
+  tigris_gh200_colocated:
+    replicas: [A]
+    gpu_slots: [0]
+    architecture: single_gpu_colocated_v1
+    description: Qwen, SAM3, OCR and Depth share one GH200. This is a separate profiling class.
   two_gpu_shared:
     replicas: [A]
     architecture: shared_tool_gpu_v1   # per investigation: model on 1 L40S; SAM3+OCR+Depth share 1 L40S

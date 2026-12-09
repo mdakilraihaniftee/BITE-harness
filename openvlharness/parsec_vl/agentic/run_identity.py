@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import time
 from fractions import Fraction
@@ -47,6 +48,27 @@ def canonical(value: Any) -> str:
 
 def fingerprint(value: Any, length: int = 16) -> str:
     return hashlib.sha256(canonical(value).encode()).hexdigest()[:length]
+
+
+def job_hardware() -> dict | None:
+    path = os.environ.get("PARSEC_SPORC_HARDWARE")
+    return json.loads(Path(path).read_text()) if path else None
+
+
+def profile_fingerprint(profile: dict) -> str:
+    estimates = profile["estimates"]
+    hardware = profile.get("hardware")
+    return fingerprint({"estimates": estimates, "hardware": hardware["fingerprint"]}) if hardware else fingerprint(estimates)
+
+
+def profile_hardware_error(profile: dict) -> str | None:
+    measured = profile.get("hardware")
+    current = job_hardware()
+    if current and not measured:
+        return "E0 profile has no compatible SPORC hardware provenance"
+    if measured and (not current or measured.get("fingerprint") != current["fingerprint"]):
+        return "E0 profile hardware and service settings differ from the current allocation"
+    return None
 
 
 def file_sha256(path: Path) -> str:

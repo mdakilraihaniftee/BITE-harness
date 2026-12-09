@@ -70,6 +70,11 @@ def common_parser(description: str, *, master: bool = False, default_mode: str =
                             "main-paper runner, supplementary for the supplementary runner)")
         p.add_argument("--experiments", help="comma-separated subset, e.g. E01,E02")
         p.add_argument("--skip-experiments", help="comma-separated experiments to skip")
+        p.add_argument("--dispatch", choices=("prepare", "worker", "cpu", "merge"))
+        p.add_argument("--shard-count", type=int, choices=(1, 2, 4))
+        p.add_argument("--shard-index", type=int)
+        p.add_argument("--protocol-freeze", type=Path)
+        p.add_argument("--comparability", type=Path)
     return p
 
 
@@ -129,10 +134,14 @@ def campaign_requirements(ctx, selected: list[str]) -> dict:
     """What the selected experiments need, and what is missing now (read-only probes)."""
     import yaml
 
+    from .suite import search_authorized
+
     prof = yaml.safe_load((REPO / "configs/parsec_vl/experiments/campaign_profiles.yaml").read_text())
     services = ctx.services()
     missing = []
     natural = [e for e in selected if e in prof["natural_live"]]
+    if "E10b" in natural and not search_authorized(ctx)[0]:
+        natural.remove("E10b")
     physical = [e for e in selected if e in prof["physical"]]
     needs_profile = [e for e in selected if e in prof["needs_profile"]]
     answering = [e for e in selected if e in ((ctx.config.get("answer_generation") or {}).get("experiments") or [])]
@@ -346,12 +355,17 @@ def main_suite(suite: str, argv: list[str] | None = None) -> int:
         if not main_dir.is_dir():
             raise SystemExit(f"--main-run {args.main_run}: {main_dir} does not exist")
         ctx.input_run = main_dir
+        ctx.reuse_run = main_dir
     selected = list(profile["experiments"] or ctx.config["experiments"])
     if args.experiments:
         selected = [experiment(e).id for e in args.experiments.split(",")]
     if args.skip_experiments:
         skip = {experiment(e).id for e in args.skip_experiments.split(",")}
         selected = [e for e in selected if e not in skip]
+    if args.dispatch:
+        from .distributed import dispatch
+
+        return dispatch(ctx, selected, args)
     plan_only = args.plan_only or (args.mode != "smoke" and not args.execute)
     print(_preflight_banner(ctx), flush=True)
     req = campaign_requirements(ctx, [e for e in selected if allowed(e, ctx.priority)])

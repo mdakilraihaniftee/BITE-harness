@@ -7,12 +7,26 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/env.sh"
 export HF_HUB_OFFLINE=1
 service="${1:-}"
 if [[ $# -gt 0 ]]; then shift; fi
+
+if [[ -n "${SLURM_JOB_ID:-}" ]]; then
+    # Resolve against the original allocation. Service callers may supply only a
+    # logical index; PI .env assignments are never interpreted as Slurm GPU IDs.
+    [[ "${PARSEC_SPORC:-}" == 1 && -n "${PARSEC_SPORC_RUNTIME:-}" ]] ||
+        { echo 'Start Slurm services through the SPORC job supervisor.' >&2; exit 2; }
+    if [[ "$service" == router ]]; then
+        export CUDA_VISIBLE_DEVICES=""
+    else
+        CUDA_VISIBLE_DEVICES="$(python scripts/sporc/gpus.py device "${PARSEC_SERVICE_GPU:?missing logical GPU}")"
+        export CUDA_VISIBLE_DEVICES
+    fi
+fi
+
 case "$service" in
   qwen)
-    export CUDA_VISIBLE_DEVICES="${QWEN_GPUS:-2}"
+    if [[ -z "${SLURM_JOB_ID:-}" ]]; then export CUDA_VISIBLE_DEVICES="${QWEN_GPUS:-2}"; fi
     export VLLM_WORKER_MULTIPROC_METHOD=spawn
     IFS=, read -ra devices <<< "$CUDA_VISIBLE_DEVICES"
-    exec .venvs/vllm/bin/python -m vllm.entrypoints.openai.api_server \
+    exec "$PARSEC_SERVICE_ENVS/vllm/bin/python" -m vllm.entrypoints.openai.api_server \
       --model Qwen/Qwen3-VL-8B-Instruct \
       --served-model-name Qwen/Qwen3-VL-8B-Instruct \
       --host 127.0.0.1 --port 8222 --tensor-parallel-size "${#devices[@]}" \
@@ -22,18 +36,18 @@ case "$service" in
       --limit-mm-per-prompt '{"video":0}' "$@"
     ;;
   ocr)
-    export CUDA_VISIBLE_DEVICES="${OCR_GPUS:-3}"
-    export PATH="$OPENVLHARNESS_ROOT/.venvs/vllm/bin:$PATH"
+    if [[ -z "${SLURM_JOB_ID:-}" ]]; then export CUDA_VISIBLE_DEVICES="${OCR_GPUS:-3}"; fi
+    export PATH="$PARSEC_SERVICE_ENVS/vllm/bin:$PATH"
     exec bash openvlharness/services/tools/ocr/run_ocr_server.sh "$@"
     ;;
   depth)
-    export CUDA_VISIBLE_DEVICES="${DEPTH_GPUS:-3}"
-    exec .venvs/da3/bin/python -m uvicorn openvlharness.services.tools.depth_estimation.server:app \
+    if [[ -z "${SLURM_JOB_ID:-}" ]]; then export CUDA_VISIBLE_DEVICES="${DEPTH_GPUS:-3}"; fi
+    exec "$PARSEC_SERVICE_ENVS/da3/bin/python" -m uvicorn openvlharness.services.tools.depth_estimation.server:app \
       --host 127.0.0.1 --port 8087 "$@"
     ;;
   sam3)
-    export CUDA_VISIBLE_DEVICES="${SAM3_GPUS:-3}"
-    exec .venvs/sam3/bin/python -m uvicorn openvlharness.services.tools.sam3_segment.server:app \
+    if [[ -z "${SLURM_JOB_ID:-}" ]]; then export CUDA_VISIBLE_DEVICES="${SAM3_GPUS:-3}"; fi
+    exec "$PARSEC_SERVICE_ENVS/sam3/bin/python" -m uvicorn openvlharness.services.tools.sam3_segment.server:app \
       --host 127.0.0.1 --port 8086 "$@"
     ;;
   router)

@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from .checkpoints import Checkpoint, append_jsonl, atomic_write_json, read_json, read_jsonl
-from .result_schema import BLOCKED_STATUSES, COMPLETED_STATUSES
+from .result_schema import BLOCKED_STATUSES, COMPLETED_STATUSES, scientific_terminal
 from .run_identity import REPO, fingerprint, utc_now
 
 UNAVAILABLE_EXIT = 3
@@ -52,12 +52,15 @@ def deployment(name: str | None = None) -> dict[str, Any]:
     from .services import load
 
     cfg = load()
-    name = name or cfg.get("default_deployment") or "two_gpu_shared"
+    name = name or os.environ.get("PARSEC_SPORC_DEPLOYMENT") or cfg.get("default_deployment") or "two_gpu_shared"
     deps = cfg.get("deployments") or {}
     if name not in deps:
         raise SystemExit(f"unknown deployment {name!r}; configured: {sorted(deps)}")
     reps = {r: {"env_file": cfg["replicas"][r]["env_file"], "services": cfg["replicas"][r]["services"],
                 "gpus": cfg["replicas"][r]["gpus"]} for r in deps[name]["replicas"]}
+    if "gpu_slots" in deps[name]:
+        for replica in reps.values():
+            replica["gpus"] = deps[name]["gpu_slots"]
     return {"name": name, "architecture": deps[name].get("architecture", name), "replicas": reps,
             "description": deps[name].get("description")}
 
@@ -69,7 +72,8 @@ def deployment_for_gpus(gpus: list[int]) -> str:
     cfg = load()
     want = sorted(gpus)
     for name, dep in (cfg.get("deployments") or {}).items():
-        used = sorted(g for r in dep["replicas"] for g in cfg["replicas"][r]["gpus"])
+        used = sorted(dep["gpu_slots"]) if "gpu_slots" in dep else sorted(
+            g for r in dep["replicas"] for g in cfg["replicas"][r]["gpus"])
         if used == want:
             return name
     raise SystemExit(f"no deployment uses exactly GPUs {want}; configured: "
@@ -77,9 +81,9 @@ def deployment_for_gpus(gpus: list[int]) -> str:
 
 
 def replica_env(replica: str) -> dict[str, str]:
-    from .services import dotenv, load
+    from .services import load, replica_env as configured_env
 
-    return dotenv(REPO / load()["replicas"][replica]["env_file"])
+    return configured_env(load(), replica)
 
 
 def _ok(url: str | None, timeout: float = 3.0) -> bool:
@@ -239,6 +243,7 @@ def _portable(ctx):
 def _merge(cp: Checkpoint, shards: Path) -> dict[str, Any]:
     """Shard records -> the experiment's raw_results.jsonl (first record per rollout key wins)."""
     merged, merged_reused, duplicates, seen = 0, 0, [], {}
+    latest = {row.get("rollout_key"): row for row in read_jsonl(cp.results)}
     for path in sorted(shards.glob("*/raw_results.jsonl")):
         for row in read_jsonl(path):
             key = row.get("rollout_key")
@@ -250,9 +255,12 @@ def _merge(cp: Checkpoint, shards: Path) -> dict[str, Any]:
                 duplicates.append({"rollout_key": key, "kept_from": seen[key], "duplicate_in": path.parent.name})
                 continue
             seen.setdefault(key, path.parent.name)
-            if cp.completed(key):
+            if cp.completed(key) or latest.get(key) == row:
                 continue
             cp.record(row)
+            latest[key] = row
+            if not scientific_terminal(row):
+                continue
             if row.get("reused_from"):
                 merged_reused += 1      # reused by the worker (cross-experiment identical configuration)
             else:
@@ -331,8 +339,7 @@ def worker(context: Path, eid: str, replica: str) -> int:
         print(f"[worker {replica}] {len(missing)} assigned rollout(s) absent from this process's plan; refusing",
               flush=True)
         return 2
-    main_done = {r.get("rollout_key") for r in read_jsonl(exp_dir / "raw_results.jsonl")
-                 if r.get("status") not in BLOCKED_STATUSES}
+    main_done = {r.get("rollout_key") for r in read_jsonl(exp_dir / "raw_results.jsonl") if scientific_terminal(r)}
     shard = exp_dir / "shards" / replica
     cp = Checkpoint(shard, ctx.config["_fingerprint"], resume=True,
                     identity={"replica": replica, "assignment": fingerprint(sorted(mine))})

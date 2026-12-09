@@ -45,6 +45,8 @@ def load(path: Path = CONFIG) -> dict:
 
 
 def dotenv(path: Path | None = None) -> dict[str, str]:
+    if path is None and os.environ.get("PARSEC_SPORC") == "1":
+        return {}
     try:
         from dotenv import dotenv_values
     except ImportError:  # pragma: no cover
@@ -67,6 +69,13 @@ def replica_services(cfg: dict, replica: str | None) -> list[str] | None:
 
 def replica_env(cfg: dict, replica: str) -> dict[str, str]:
     """Client-side endpoints of a replica (variables only; .env supplies credentials)."""
+    if os.environ.get("PARSEC_SPORC") == "1":
+        if replica not in cfg["replicas"]:
+            raise ValueError(f"Unknown replica: {replica}")
+        overrides = dotenv(Path(os.environ["PARSEC_SPORC_RUNTIME"]) / f"replica_{replica}.env")
+        if not overrides.get("MODEL_BASE_URL") or not overrides.get("PARSEC_TOOL_ROUTER_URL"):
+            raise RuntimeError(f"Missing job endpoints for replica {replica}")
+        return overrides
     return dotenv(REPO / cfg["replicas"][replica]["env_file"])
 
 
@@ -272,6 +281,8 @@ def write_state(cfg: dict, state: dict) -> None:
 
 
 def start(cfg: dict, authorized: list[int], only: list[str] | None = None) -> dict:
+    if os.environ.get("SLURM_JOB_ID"):
+        raise SystemExit("Use the SPORC job supervisor for Slurm services")
     pf = preflight(cfg, authorized, only)
     if pf["refusals"]:
         return {"started": [], "refused": pf["refusals"], "plan": pf["plan"]}
@@ -340,6 +351,8 @@ def start(cfg: dict, authorized: list[int], only: list[str] | None = None) -> di
 
 
 def stop(cfg: dict, only: list[str] | None = None) -> dict:
+    if os.environ.get("SLURM_JOB_ID"):
+        raise SystemExit("The SPORC job supervisor manages Slurm service cleanup")
     state = read_state(cfg)
     done = {}
     for name, rec in list(state.get("services", {}).items()):

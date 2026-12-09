@@ -52,6 +52,7 @@ Usage: $(basename "$0") [options]
   --include-optional     include optional experiments (still need their own authorization)
   --allow-external-search  permit authorized paid search (supplementary E10b only; off by default)
   --agent-plans DIR      (main) use this existing frozen E1P-F plan manifest instead of generating one
+  --prepare-shards N     prepare an approved full TIGRIS campaign for N independent workers
 EOF
     [[ "$KIND" == supplementary ]] && echo "  --main-run ID           main-paper run to reuse (default: newest main-${SCALE_TAG}-* run)"
     [[ "$KIND" == supplementary ]] && echo "  --essential            essential supplementary profile (ablations, deadlines, capacity, robustness, E13L, E06);
@@ -64,7 +65,7 @@ EOF
 parse_args() {
     RUN_ID=""; RESUME=0; EXECUTE=0; YES=0; GPUS=""; REPLICAS=""; PROFILE=""; FREEZE=""; MAIN_RUN=""
     PRIORITY=""; EXPERIMENTS=""; SKIP=""; MAX_WALL=""; MAX_WORKERS=""; FULL_DATASET=0; OPTIONAL=0; SEARCH=0
-    AGENT_PLANS=""; ESSENTIAL=0
+    AGENT_PLANS=""; ESSENTIAL=0; SHARDS=""; COMPARABILITY=""
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --run-id) RUN_ID="$2"; shift 2;;
@@ -91,6 +92,8 @@ parse_args() {
                          ESSENTIAL=1; shift;;
             --agent-plans) [[ "$KIND" == main ]] || die "--agent-plans applies to the main wrappers"
                            AGENT_PLANS="$2"; shift 2;;
+            --prepare-shards) SHARDS="$2"; shift 2;;
+            --comparability) COMPARABILITY="$2"; shift 2;;
             -h|--help) usage; exit 0;;
             *) usage >&2; die "unknown option $1";;
         esac
@@ -98,19 +101,23 @@ parse_args() {
     [[ $RESUME -eq 1 && -z "$RUN_ID" ]] && die "--resume needs --run-id of the interrupted run"
     [[ -z "$RUN_ID" ]] && RUN_ID="${KIND}-${SCALE_TAG}-$(date +%Y%m%d-%H%M%S)"
     [[ "$RUN_ID" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "invalid --run-id $RUN_ID"
+    if [[ -n "$SHARDS" ]]; then
+        [[ "${CLUSTER:-}" == tigris && "$SCALE" == full && $EXECUTE -eq 1 && $FULL_DATASET -eq 0 &&
+           $OPTIONAL -eq 0 && $SEARCH -eq 0 && "$SHARDS" =~ ^[124]$ ]] \
+            || die "--prepare-shards requires an executing full TIGRIS run with 1, 2 or 4 shards"
+    fi
     return 0
 }
 
 setup_environment() {
     cd "$REPO_ROOT" || die "repository root $REPO_ROOT not found"
-    [[ -f .venv/bin/activate ]] || die "virtual environment $REPO_ROOT/.venv missing (see docs/icaps2027/agentic_experiments/FINAL_COPY_PASTE_COMMANDS.md, Section A)"
     # shellcheck disable=SC1091
     source scripts/env.sh >/dev/null || die "scripts/env.sh failed"
     export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
     local ort
     if ort="$(python -m openvlharness.parsec_vl.agentic.launch ortools-path)"; then
         export PARSEC_ORTOOLS_PATH="$ort"
-        export PYTHONPATH="$PYTHONPATH:$ort"   # appended: the venv numpy keeps precedence
+        export PYTHONPATH="$PYTHONPATH:$ort"
     else
         die "OR-Tools unavailable (exact references, E05b). Recovery (manual, once): python -m pip install --target ~/.cache/parsec-vl/ortools-9.14.6206 ortools==9.14.6206"
     fi
@@ -142,6 +149,9 @@ check_gpus_and_services() {
 }
 
 resolve_profile() {
+    if [[ $RESUME -eq 1 && "${PARSEC_SPORC:-}" == 1 && -z "$PROFILE" ]]; then
+        die "SPORC resume requires the original --profile"
+    fi
     if [[ -n "$PROFILE" ]]; then
         [[ -f "$PROFILE" ]] || die "--profile $PROFILE not found"
         python -m openvlharness.parsec_vl.agentic.launch validate-profile "$PROFILE" --deployment "$DEPLOYMENT" \
@@ -355,6 +365,12 @@ run_campaign() {
     campaign_args
     [[ -n "$MAIN_RUN" ]] && ARGS+=(--main-run "$MAIN_RUN")
     [[ $EXECUTE -eq 1 ]] && record_campaign
+    if [[ -n "$SHARDS" ]]; then
+        local dispatch=(--dispatch prepare --shard-count "$SHARDS" --protocol-freeze "$FREEZE")
+        [[ -z "$COMPARABILITY" ]] || dispatch+=(--comparability "$COMPARABILITY")
+        python "$runner" "${ARGS[@]}" "${dispatch[@]}"
+        return $?
+    fi
     note "campaign: python $runner ${ARGS[*]}"
     python "$runner" "${ARGS[@]}"
     local rc=$?

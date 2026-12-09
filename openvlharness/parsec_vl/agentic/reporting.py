@@ -10,6 +10,8 @@ from __future__ import annotations
 import csv
 import json
 import math
+import os
+import socket
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -19,6 +21,7 @@ from .checkpoints import atomic_write_json, read_json, read_jsonl
 from .metrics import coverage, describe, group_summary, latency
 from .registry import EXPERIMENTS, base_id
 from .result_schema import BLOCKED_STATUSES, COMPLETED_STATUSES
+from .run_identity import job_hardware
 from .statistics import comparisons
 
 TREATMENT = {"E03": "A0", "E12": "B7"}
@@ -378,6 +381,12 @@ def profile_outputs(ctx, rows: list[dict], exp_dir: Path) -> dict:
     atomic_write_json(exp_dir / "tool_profile_statistics.json", {"tools": summ, "per_replica": per_replica})
     atomic_write_json(exp_dir / "tool_resource_mapping.json", ctx.config["tools"]["pools"])
     all_ok = all(v["comparable"] for v in comparable.values())
+    hardware = job_hardware()
+    provenance = {}
+    if hardware:
+        provenance["hardware"] = hardware
+        if hardware.get("cluster") == "tigris":
+            provenance["allocation"] = {"node": socket.gethostname(), "job_id": os.environ.get("SLURM_JOB_ID")}
     atomic_write_json(exp_dir / "duration_estimates.json",
                       {"estimates": est, "rule": "median warm service time on development inputs only "
                        "(sampling.development); confirmatory durations never feed the scheduler; tools with a clear "
@@ -389,6 +398,7 @@ def profile_outputs(ctx, rows: list[dict], exp_dir: Path) -> dict:
                                       "is in the B7 rollout fingerprint and in every phase4 record). Other natural "
                                       "methods (B0-B6) have no hook that reads duration estimates",
                        "deployment": getattr(ctx, "deployment", None),
+                       **provenance,
                        "architecture": _architecture(ctx), "replicas": replicas or None,
                        "replica_comparability": {"tolerance_ratio": REPLICA_TOLERANCE, "comparable": all_ok,
                                                  "tools": comparable,

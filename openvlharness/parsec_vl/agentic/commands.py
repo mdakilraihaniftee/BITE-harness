@@ -154,7 +154,8 @@ def generate_plans(argv=None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     if (out / "index.json").is_file():
         raise SystemExit(f"{out} already holds a frozen plan set; choose a new --plans-dir (plans are never overwritten)")
-    ctx = Context(run_dir=out, mode=a.mode, suite=None, config=cfg, split=a.split, estimates_profile=a.estimates_profile)
+    ctx = Context(run_dir=out, mode=a.mode, suite=None, config=cfg, split=a.split, estimates_profile=a.estimates_profile,
+                  deployment=a.deployment or "two_gpu_shared")
     e2 = cfg["samples"]["E02"]
     invs = conditional_population(ctx, a.per_family or e2.get("per_family", 3),
                                   structures=a.structures.split(",") if a.structures else e2.get("structures"),

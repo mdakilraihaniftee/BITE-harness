@@ -52,8 +52,12 @@ def read_json(path: Path, default: Any = None) -> Any:
 def append_jsonl(path: Path, record: dict) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    line = canonical(record) + "\n"
-    with _lock, path.open("a", encoding="utf-8") as stream:
+    line = (canonical(record) + "\n").encode()
+    with _lock, path.open("a+b") as stream:
+        if stream.tell():
+            stream.seek(-1, os.SEEK_END)
+            if stream.read(1) != b"\n":
+                stream.write(b"\n")
         stream.write(line)
         stream.flush()
         os.fsync(stream.fileno())
@@ -64,12 +68,12 @@ def read_jsonl(path: Path) -> list[dict]:
     if not path.is_file():
         return []
     rows = []
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(path.read_bytes().splitlines(), 1):
         if not line.strip():
             continue
         try:
             rows.append(json.loads(line))
-        except ValueError:
+        except (ValueError, UnicodeDecodeError):
             # A torn final line from an interrupted write is ignored (and reported).
             rows.append({"_corrupt_line": number})
     return rows
@@ -101,12 +105,12 @@ class Checkpoint:
         self.config_fingerprint = config_fingerprint
         self.identity = identity
         self.done: dict[str, dict] = {}
-        from .result_schema import BLOCKED_STATUSES
+        from .result_schema import scientific_terminal
 
         # Only executed outcomes are final; blocked dispositions (missing service,
         # authorization, priority, wall budget) are attempted again on resume.
         for row in read_jsonl(self.results):
-            if "rollout_key" in row and row.get("status") not in BLOCKED_STATUSES:
+            if "rollout_key" in row and scientific_terminal(row):
                 self.done[row["rollout_key"]] = row
         self._write("RUNNING")
 
@@ -118,10 +122,10 @@ class Checkpoint:
         return rollout_key in self.done
 
     def record(self, row: dict) -> None:
-        from .result_schema import BLOCKED_STATUSES
+        from .result_schema import scientific_terminal
 
         append_jsonl(self.results, row)
-        if row.get("status") not in BLOCKED_STATUSES:
+        if scientific_terminal(row):
             self.done[row["rollout_key"]] = row
         self._write("RUNNING")
 
@@ -140,8 +144,10 @@ class ReuseIndex:
     INFRASTRUCTURE_FAILURE_CLASSES``) are still not reused, exactly like resume.
     """
 
-    def __init__(self, run_dir: Path) -> None:
+    def __init__(self, run_dir: Path, *, source: Path | None = None, shard: str | None = None) -> None:
         self.run_dir = Path(run_dir)
+        self.source = Path(source) if source is not None else self.run_dir
+        self.shard = shard
         self.rows: dict[str, dict] = {}
         self.refresh()
 
@@ -153,10 +159,11 @@ class ReuseIndex:
 
     def refresh(self) -> "ReuseIndex":
         """Re-read the run's records (records merged from replica workers since the last read)."""
-        for path in self.run_dir.glob("*/*/raw_results.jsonl"):
-            for row in read_jsonl(path):
-                if self.reusable(row):
-                    self.rows.setdefault(row["rollout_fingerprint"], row)
+        paths = [path for root in dict.fromkeys((self.run_dir, self.source)) for path in root.glob("*/*/raw_results.jsonl")]
+        if self.shard:
+            paths.extend(self.run_dir.glob(f"*/*/shards/{self.shard}/raw_results.jsonl"))
+        for path in paths:
+            self.add(read_jsonl(path))
         return self
 
     def find(self, rollout_fingerprint: str) -> dict | None:

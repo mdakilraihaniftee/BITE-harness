@@ -20,7 +20,7 @@ from pathlib import Path
 
 from . import OUTPUT_ROOT
 from .checkpoints import read_json
-from .run_identity import REPO
+from .run_identity import REPO, profile_hardware_error
 
 ROOT = REPO / OUTPUT_ROOT
 
@@ -55,6 +55,8 @@ def profile_problems(path: Path, deployment: str | None) -> list[str]:
         out.append(f"measured on architecture {arch}, deployment needs {architecture(deployment)}")
     if not arch:
         out.append("profile predates the architecture field (cannot be matched to a deployment)")
+    if error := profile_hardware_error(data):
+        out.append(error)
     return out
 
 

@@ -1,0 +1,411 @@
+"""Run RIT readiness and campaigns from a tracked rc-kit Slurm job."""
+
+import argparse
+import fcntl
+import os
+import platform
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from openvlharness.parsec_vl.agentic import OUTPUT_ROOT, services
+from openvlharness.parsec_vl.agentic.checkpoints import (
+    atomic_write_json,
+    read_json,
+    read_jsonl,
+)
+from openvlharness.parsec_vl.agentic.run_identity import (
+    REPO,
+    file_sha256,
+    fingerprint,
+    utc_now,
+)
+from scripts.download_models import MODELS
+from scripts.sporc import assets, gpus
+from scripts.sporc.supervisor import Supervisor
+
+ROOT = REPO / OUTPUT_ROOT
+EXPERIMENTS = "scripts/parsec_vl/experiments"
+LAUNCHERS = f"{EXPERIMENTS}/launchers"
+PROFILE_PATH = Path("main/E00_system_profile/duration_estimates.json")
+RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+ARCHITECTURES = {"sporc": "x86_64", "tigris": "aarch64"}
+
+SERVICE_IMPORTS = {
+    "vllm": "import torch, torchvision, vllm, transformers, huggingface_hub",
+    "sam3": "import torch, torchvision, sam3, pycocotools.mask, cv2",
+    "da3": "import torch, torchvision, depth_anything_3.api, xformers.ops, cv2",
+    "ortools": """
+from ortools import __version__
+from ortools.sat.python import cp_model
+assert __version__ == '9.14.6206'
+model = cp_model.CpModel()
+x = model.new_bool_var('x')
+model.maximize(x)
+solver = cp_model.CpSolver()
+assert solver.solve(model) == cp_model.OPTIMAL and solver.value(x) == 1
+""",
+}
+
+
+def checked_job() -> tuple[int, Path]:
+    cluster = os.environ.get("CLUSTER")
+    job = os.environ.get("SLURM_JOB_ID", "")
+    restart = os.environ.get("SLURM_RESTART_COUNT", "0")
+    if os.environ.get("PARSEC_SPORC") != "1" or not job.isdecimal() or not restart.isdecimal():
+        raise RuntimeError("Submit this operation through rc/submit.sh on RIT")
+    if cluster not in ARCHITECTURES or platform.machine() != ARCHITECTURES[cluster]:
+        raise RuntimeError("Job CPU architecture does not match the rc-kit target")
+    if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], text=True).strip():
+        raise RuntimeError("RIT jobs require a clean tracked checkout at the reviewed commit")
+    output = REPO / "logs" / cluster / "parsec" / f"{job}-{restart}"
+    output.mkdir(parents=True, exist_ok=False)
+    return int(os.environ["RC_EXPECTED_GPUS"]), output
+
+
+def check_cpu(output: Path, *, checksums: bool) -> None:
+    for component, code in SERVICE_IMPORTS.items():
+        if os.environ.get("CLUSTER") == "tigris" and not os.environ.get("RC_TIGRIS_COLMAP_SHA256") and component != "ortools":
+            continue
+        python = Path(os.environ["PARSEC_SERVICE_ENVS"]) / component / "bin/python"
+        subprocess.run([str(python), "-c", code], check=True, timeout=180)
+    root = assets.roots()
+    if checksums:
+        manifest = REPO / "data" / "sporc-assets.json"
+        assets.verify_manifest(root, manifest)
+    selected = assets.selected_paths(root)
+    atomic_write_json(output / "assets.json", {group: {"root": str(root[group]), "files": len(paths)}
+                    for group, paths in selected.items()})
+
+
+def job_provenance(output: Path, gpu: dict, runtimes: dict, deployment: str, replicas: dict,
+                   memory_fractions: dict) -> dict:
+    venv = Path(os.environ["PARSEC_MAIN_ENV"])
+    cfg = services.load()
+    compatibility = {
+        "deployment": deployment,
+        "cluster": os.environ["CLUSTER"],
+        "gpus": [{k: row[k] for k in ("slot", "name", "memory_mib", "driver")} for row in gpu["mapping"]],
+        "services": cfg["services"],
+        "model": cfg["model"],
+        "model_revisions": MODELS,
+        "cuda_runtimes": runtimes,
+        "replica_slots": replicas,
+        "native_abi": platform.libc_ver(),
+        "environment": (venv / ".rc_lock_sha").read_text().strip(),
+    }
+    if memory_fractions:
+        compatibility["memory_fractions"] = memory_fractions
+    hardware = {**compatibility, "fingerprint": fingerprint(compatibility, 64)}
+    record = {**hardware, "node": socket.gethostname(), "job_id": os.environ["SLURM_JOB_ID"],
+              "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+              "python": platform.python_version(), "telemetry_path": str((output / "gpu.jsonl").relative_to(REPO)),
+              **gpu}
+    atomic_write_json(output / "hardware.json", hardware)
+    atomic_write_json(output / "allocation.json", record)
+    return record
+
+
+def runner(mode: str, ids: str, run_id: str, deployment: str, *extra) -> list[str]:
+    return [sys.executable, f"{EXPERIMENTS}/run_all_main_paper.py", "--mode", mode, "--split", "development",
+            "--campaign-profile", "mixed", "--experiments", ids, "--deployment", deployment,
+            "--run-id", run_id, "--execute", *extra]
+
+
+def audit(supervisor: Supervisor, run_id: str) -> None:
+    supervisor.run(f"audit-{run_id}", [
+        sys.executable, f"{EXPERIMENTS}/audit_results.py", "--strict", "--run-dir", str(ROOT / run_id)
+    ])
+
+
+def smoke(supervisor: Supervisor, deployment: str, output: Path, args, record: dict) -> None:
+    from openvlharness.parsec_vl.agentic.result_schema import (
+        COMPLETED_STATUSES,
+        validate_record,
+    )
+
+    cluster = record["cluster"]
+    prefix = args.run_id or f"{cluster}-smoke-{output.name}"
+    run = ROOT / prefix
+    identity = {"hardware": record["fingerprint"], "commit": record["commit"], "mode": "smoke"}
+    marker = run / f"{cluster}_smoke.json"
+    if args.resume:
+        if read_json(marker) != identity:
+            raise RuntimeError(f"Smoke resume identity differs from {marker}")
+    elif run.exists():
+        raise RuntimeError(f"Smoke run already exists: {run}")
+    else:
+        run.mkdir(parents=True)
+        atomic_write_json(marker, identity)
+    e0 = f"{prefix}-e0"
+    profile = ROOT / e0 / PROFILE_PATH
+    resume = ["--resume"] if args.resume else []
+    if not profile.is_file():
+        supervisor.run("smoke-e0", runner("smoke", "E00", e0, deployment, "--replicas", "A", *resume), timeout=900)
+    if not profile.is_file() or not (read_json(profile) or {}).get("estimates"):
+        raise RuntimeError("Development smoke did not produce its pilot E0 profile")
+    if cluster == "tigris":
+        plans = run / "development-plan"
+        if not (plans / "index.json").is_file():
+            supervisor.run("smoke-plan", [
+                sys.executable, f"{EXPERIMENTS}/exp02_generate_plans.py", "--mode", "smoke", "--split", "development",
+                "--families", "grounding_counting", "--per-family", "1", "--plans-dir", str(plans),
+                "--estimates-profile", str(profile), "--deployment", deployment,
+            ], timeout=300)
+        index = read_json(plans / "index.json") or {}
+        if index.get("split") != "development" or len(index.get("plans", [])) != 1:
+            raise RuntimeError("Expected one frozen development smoke investigation")
+        supervisor.run("smoke-natural", runner(
+            "smoke", "E01", prefix, deployment, "--methods", "B7", "--estimates-profile", str(profile),
+            "--datasets", "CountQA", "--samples-per-dataset", "1", *resume,
+        ), timeout=2100)
+        fixed = prefix + "-fixed"
+        supervisor.run("smoke-fixed", [
+            sys.executable, f"{EXPERIMENTS}/exp02_conditional_execution.py", "--mode", "smoke", "--split", "development",
+            "--deployment", deployment, "--live-counterpart", "--plans", str(plans), "--methods", "B3,B6R,B7",
+            "--run-id", fixed, "--estimates-profile", str(profile), "--execute", *resume,
+        ], timeout=2100)
+        audit(supervisor, fixed)
+    else:
+        supervisor.run("smoke-rollouts", runner(
+            "smoke", "E01,E02L", prefix, deployment, "--methods", "B7", "--estimates-profile", str(profile), *resume,
+        ), timeout=2100)
+        fixed = prefix
+    audit(supervisor, prefix)
+    for result_run, directory in ((prefix, "E01_natural_vqa"), (fixed, "E02L_conditional_execution_live")):
+        paths = list((ROOT / result_run).glob(f"main/{directory}*/raw_results.jsonl"))
+        if not paths:
+            raise RuntimeError(f"Missing smoke results for {directory}")
+        records = read_jsonl(paths[0])
+        if not records or any(validate_record(row) for row in records):
+            raise RuntimeError(f"Invalid smoke result schema for {directory}")
+        scored = {row["method"] for row in records if row["status"] in COMPLETED_STATUSES and row.get("final_answer")
+                  and row.get("official_score") is not None}
+        required = {"B3", "B6R", "B7"} if cluster == "tigris" and result_run == fixed else {"B7"}
+        if required - scored:
+            raise RuntimeError(f"Missing completed native-scored answers in {directory}: {sorted(required - scored)}")
+    atomic_write_json(output / "smoke-passed.json", {"run": prefix, "profile": str(profile), "at": utc_now(),
+                                                    "hardware": record["fingerprint"], "commit": record["commit"]})
+
+
+def profile_stage(supervisor: Supervisor, args, deployment: str) -> None:
+    from openvlharness.parsec_vl.agentic.launch import profile_problems
+
+    for attempt in (1, 2):
+        run_id = f"{args.run_id}-r{attempt}"
+        run = ROOT / run_id
+        path = run / PROFILE_PATH
+        if not path.exists():
+            supervisor.run(f"profile-{attempt}", runner(
+                "full", "E00", run_id, deployment, *(["--resume"] if args.resume else []),
+            ))
+        problems = profile_problems(path, deployment)
+        if not problems:
+            audit(supervisor, run_id)
+            print(f"{os.environ['CLUSTER'].upper()} E0 profile: {path}", flush=True)
+            return
+        if len(problems) != 1 or not problems[0].startswith("replicas disagree") or attempt == 2:
+            raise RuntimeError(f"{path}: {problems}")
+        print(f"Preserved {path}; running the one declared reprofile", flush=True)
+
+
+def campaign(supervisor: Supervisor, args, deployment: str, record: dict) -> None:
+    from openvlharness.parsec_vl.agentic.launch import profile_problems
+
+    cluster = record["cluster"]
+    profile = args.profile.resolve(strict=True)
+    if not profile.is_relative_to(ROOT):
+        raise RuntimeError(f"RIT campaign profile must be under {ROOT}")
+    if problems := profile_problems(profile, deployment):
+        raise RuntimeError(f"{profile}: {problems}")
+    group = "main" if args.action == "main" else "supplementary"
+    command = ["bash", f"{LAUNCHERS}/run_{group}_full.sh", "--execute", "--yes",
+               "--run-id", args.run_id, "--profile", str(profile),
+               "--gpus", {"four_gpu_replicated": "0,1,2,3", "two_gpu_shared": "2,3",
+                          "tigris_gh200_colocated": "0"}[deployment]]
+    if args.main_run:
+        main = ROOT / args.main_run
+        source = read_json(main / f"{cluster}_campaign.json") or {}
+        audit_result = read_json(main / "audits" / "run_audit.json") or {}
+        if not (source.get("action") == "main" and source.get("hardware") == record["fingerprint"]
+                and source.get("commit") == record["commit"] and source.get("profile_sha256") == file_sha256(profile)
+                and (main / f"{cluster}_complete.json").is_file() and audit_result.get("failed") == 0):
+            raise RuntimeError(f"Main campaign {main} needs a successful audit on this deployment and E0 profile")
+        command += ["--main-run", args.main_run]
+    if args.action == "essential":
+        command += ["--essential"]
+    if args.action == "remaining":
+        command += ["--experiments", "E09,E10"]
+    if args.experiments:
+        command += ["--experiments", args.experiments]
+    if args.full_dataset:
+        # The full-dataset runner is separate from FULL_PLANNED and uses the catalog's
+        # predefined expansion. It never writes to a completed principal campaign.
+        command = [sys.executable, f"{EXPERIMENTS}/exp13b_full_dataset.py", "--mode", "full",
+                   "--run-id", args.run_id, "--deployment", deployment,
+                   "--estimates-profile", str(profile), "--execute"]
+        if args.action == "main":
+            command += ["--datasets", "CountQA,FREAK_MCQ,VStarBench,RealWorldQA,SparBench_tiny,MMSIBench_wo_circular",
+                        "--methods", "B1,B2,B3,B6,B7"]
+    if args.resume:
+        command += ["--resume"]
+    if args.prepare_shards:
+        command += ["--prepare-shards", str(args.prepare_shards)]
+        if args.comparability:
+            command += ["--comparability", str(args.comparability.resolve(strict=True))]
+    run = ROOT / args.run_id
+    run.mkdir(parents=True, exist_ok=True)
+    identity = {"action": args.action, "main_run": args.main_run, "full_dataset": args.full_dataset,
+                "profile": str(profile), "profile_sha256": file_sha256(profile), "commit": record["commit"],
+                "hardware": record["fingerprint"]}
+    if args.prepare_shards:
+        identity["shards"] = args.prepare_shards
+    if args.experiments:
+        identity["experiments"] = args.experiments
+    previous = run / f"{cluster}_campaign.json"
+    if args.resume:
+        if read_json(previous) != identity:
+            raise RuntimeError(f"Resume identity differs from {previous}")
+    elif previous.exists() or any(run.glob("*/*/raw_results.jsonl")):
+        raise RuntimeError(f"Run ID already in use: {args.run_id}")
+    else:
+        atomic_write_json(previous, identity)
+    atomic_write_json(run / f"{cluster}_allocation_{supervisor.output.name}.json", record)
+    supervisor.run("campaign", command)
+    if args.prepare_shards:
+        print(f"TIGRIS dispatch manifest: {run / 'tigris_dispatch.json'}", flush=True)
+        return
+    if args.full_dataset:
+        audit(supervisor, args.run_id)
+    progress = read_json(run / "campaign_progress.json") or {}
+    result_audit = read_json(run / "audits" / "run_audit.json") or {}
+    incomplete = [eid for eid, exp in progress.get("experiments", {}).items() if exp["state"] in ("FAILED", "PARTIAL")]
+    if result_audit.get("failed") != 0 or not progress.get("finished_ok") or incomplete:
+        raise RuntimeError(f"Campaign is incomplete or did not pass the strict audit: {run}; incomplete={incomplete}")
+    if progress.get("current_blockers"):
+        raise RuntimeError(f"Campaign blockers remain: {progress['current_blockers']}")
+    atomic_write_json(run / f"{cluster}_complete.json", {"at": utc_now(), "job": record["job_id"]})
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("prep", "check", "smoke", "e0", "main", "essential", "complete",
+                                            "remaining", "worker", "cpu", "merge"))
+    parser.add_argument("--run-id")
+    parser.add_argument("--main-run")
+    parser.add_argument("--profile", type=Path)
+    parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--full-dataset", action="store_true")
+    parser.add_argument("--prepare-shards", type=int, choices=(1, 2, 4))
+    parser.add_argument("--shard-index", type=int)
+    parser.add_argument("--comparability", type=Path)
+    parser.add_argument("--experiments")
+    args = parser.parse_args(argv)
+    has_campaign = args.action in ("main", "essential", "complete", "remaining")
+    dispatch = args.action in ("worker", "cpu", "merge")
+    if (has_campaign or dispatch or args.action == "e0" or args.resume) and not args.run_id:
+        parser.error("Provide a stable --run-id")
+    if args.run_id and not RUN_ID.fullmatch(args.run_id):
+        parser.error("Invalid --run-id")
+    if has_campaign and args.profile is None:
+        parser.error("Provide the validated full SPORC E0 --profile")
+    needs_main = has_campaign and args.action != "main" and not args.full_dataset
+    if needs_main and not (args.main_run and RUN_ID.fullmatch(args.main_run) and args.main_run != args.run_id):
+        parser.error("Provide the separate completed --main-run ID")
+    if args.main_run and args.action not in ("essential", "complete", "remaining"):
+        parser.error("--main-run is only for supplementary campaigns")
+    if args.full_dataset and args.action not in ("main", "complete"):
+        parser.error("--full-dataset requires main or complete")
+    if args.experiments and (args.action not in ("main", "complete") or args.full_dataset):
+        parser.error("--experiments requires a planned main or complete supplementary campaign")
+    expected, output = checked_job()
+    cluster = os.environ["CLUSTER"]
+    if args.prepare_shards and (cluster != "tigris" or not has_campaign or args.full_dataset):
+        parser.error("--prepare-shards applies only to the full planned TIGRIS campaigns")
+    if args.prepare_shards in (2, 4) and not args.comparability:
+        parser.error("Multiple workers require a successful TIGRIS --comparability report")
+    if dispatch and cluster != "tigris":
+        parser.error("Independent dispatch requires TIGRIS")
+    dispatch_cmd = None
+    if dispatch:
+        from openvlharness.parsec_vl.agentic.distributed import invocation
+
+        if args.action == "worker":
+            if args.shard_index is None or expected != 1:
+                parser.error("worker needs one GH200 and a shard index")
+        elif expected or args.shard_index is not None:
+            parser.error("cpu and merge use zero GPUs and no shard index")
+        dispatch_cmd = invocation(ROOT / args.run_id, args.action, args.shard_index)
+        if not expected:
+            env = {**os.environ, "PYTHONPATH": os.pathsep.join((str(REPO), os.environ["PARSEC_ORTOOLS_PATH"]))}
+            return subprocess.run(dispatch_cmd, cwd=REPO, env=env, check=False).returncode
+    if args.action == "prep" and expected:
+        parser.error("prep requires a CPU allocation")
+    if args.action in ("prep", "check") and not expected:
+        check_cpu(output, checksums=args.action == "prep")
+        print(f"CPU readiness passed, evidence at {output}")
+        return 0
+    if cluster == "tigris" and not os.environ.get("RC_TIGRIS_COLMAP_SHA256"):
+        raise RuntimeError("GPU work requires a stamped TIGRIS service environment with a reviewed PyCOLMAP wheel")
+    devices = gpus.job_allocation()
+    assets.selected_paths(assets.roots())
+    gpu = gpus.probe(devices)
+    runtimes = gpus.torch_probes(devices)
+    deployment, replicas = ("four_gpu_replicated", {"A": (2, 3), "B": (0, 1)}) if expected == 4 else (
+        "two_gpu_shared", {"A": (0, 1)})
+    memory_fractions = {}
+    if cluster == "tigris":
+        deployment, replicas = "tigris_gh200_colocated", {"A": (0, 0)}
+        memory = gpu["mapping"][0]["memory_mib"]
+        # Keep absolute vLLM budgets at least as large as the working split-GPU PI settings.
+        memory_fractions = {"qwen": round(44 * 1024 / memory, 6), "ocr": round(13 * 1024 / memory, 6)}
+        if sum(memory_fractions.values()) >= 1:
+            raise RuntimeError("The allocated GH200 cannot reserve the model and OCR memory budgets")
+        if args.action == "smoke":
+            os.environ["PARSEC_TIGRIS_LONG_CONTEXT"] = "1"
+    record = job_provenance(output, gpu, runtimes, deployment, replicas, memory_fractions)
+    print(f"{cluster.upper()} allocation evidence: {output}", flush=True)
+    if args.action == "check":
+        return 0
+    if cluster == "tigris" and args.action != "smoke":
+        smoke_reports = output.parent.glob("*/smoke-passed.json")
+        if not any((report := read_json(path) or {}).get("hardware") == record["fingerprint"]
+                   and report.get("commit") == record["commit"] for path in smoke_reports):
+            raise RuntimeError("Run a successful TIGRIS physical smoke for this hardware and commit first")
+    os.environ["PARSEC_SPORC_HARDWARE"] = str(output / "hardware.json")
+    os.environ["PARSEC_SPORC_DEPLOYMENT"] = deployment
+    lock_id = args.run_id or f"smoke-{output.name}"
+    if args.action == "worker":
+        lock_id += f"-worker-{args.shard_index}"
+    lock_dir = REPO / "logs" / cluster / "campaign-locks"
+    lock_dir.mkdir(exist_ok=True)
+    with (lock_dir / f"{lock_id}.lock").open("a") as lock, tempfile.TemporaryDirectory(prefix="parsec-sporc-") as runtime:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with Supervisor(output, Path(runtime), gpu["mapping"], replicas, memory_fractions) as supervisor:
+            atomic_write_json(output / "supervisor.json", {"pid": os.getpid(), "run_id": args.run_id})
+            supervisor.start()
+            if args.action == "worker":
+                supervisor.verify_placement()
+            else:
+                supervisor.verify()
+            if args.action == "smoke":
+                smoke(supervisor, deployment, output, args, record)
+            elif args.action == "e0":
+                profile_stage(supervisor, args, deployment)
+            elif args.action == "worker":
+                atomic_write_json(ROOT / args.run_id / "dispatch" / f"allocation-{args.shard_index}.json", record)
+                supervisor.run(f"worker-{args.shard_index}", dispatch_cmd)
+            else:
+                campaign(supervisor, args, deployment, record)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except InterruptedError as exc:
+        print(f"Interrupted: {exc}", file=sys.stderr)
+        raise SystemExit(130) from exc
