@@ -22,6 +22,8 @@ for i in range(torch.cuda.device_count()):
     out.append(dict(name=props.name, memory=props.total_memory, capability=[props.major, props.minor]))
 report = dict(torch=torch.__version__, cuda=torch.version.cuda, devices=out)
 if os.environ.get("CLUSTER") == "tigris":
+    from scripts.sporc.gpus import probe_cusparselt
+
     runtime = ctypes.CDLL("libcudart.so.12")
     version = ctypes.c_int()
     code = runtime.cudaRuntimeGetVersion(ctypes.byref(version))
@@ -29,8 +31,35 @@ if os.environ.get("CLUSTER") == "tigris":
         raise RuntimeError(f"Cannot query loaded CUDA runtime: error {code}")
     report["cuda_runtime_api"] = version.value
     report["torch_cxx11_abi"] = torch.compiled_with_cxx11_abi()
+    report["cusparselt"] = probe_cusparselt()
 print(json.dumps(report))
 """
+
+
+def probe_cusparselt() -> dict:
+    from importlib.metadata import distribution
+
+    from scripts.tigris.bundle import CUSPARSELT_LIBRARY, CUSPARSELT_TAG_EXCEPTION
+
+    package = distribution(CUSPARSELT_TAG_EXCEPTION["package"])
+    if package.version != CUSPARSELT_TAG_EXCEPTION["version"]:
+        raise RuntimeError(f"Unexpected cuSPARSELt package version {package.version}")
+    path = package.locate_file(CUSPARSELT_LIBRARY)
+    library = ctypes.CDLL(str(path))
+    # The pinned 0.7.1 header declares a 1024-byte opaque handle.
+    handle = (ctypes.c_uint64 * 128)()
+    version = ctypes.c_int()
+    library.cusparseLtInit.argtypes = (ctypes.c_void_p,)
+    library.cusparseLtGetVersion.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_int))
+    library.cusparseLtDestroy.argtypes = (ctypes.c_void_p,)
+    status = library.cusparseLtInit(handle)
+    if status:
+        raise RuntimeError(f"cuSPARSELt initialization failed with status {status}")
+    status = library.cusparseLtGetVersion(handle, ctypes.byref(version))
+    destroyed = library.cusparseLtDestroy(handle)
+    if status or destroyed:
+        raise RuntimeError(f"cuSPARSELt version query status {status}, destroy status {destroyed}")
+    return {"library": str(path), "runtime_version": version.value}
 
 
 def allocation(mask: str | None, expected: int, *, cluster: str = "sporc") -> tuple[str, ...]:

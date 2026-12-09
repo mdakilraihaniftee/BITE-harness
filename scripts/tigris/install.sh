@@ -17,12 +17,10 @@ for component in vllm sam3 da3 ortools; do
         flags=(--check)
     else
         "$uv" venv --offline --python "$venv/bin/python" --allow-existing "$target"
-        if [[ "$component" == da3 ]]; then flags=(--reinstall-package depth-anything-3); fi
     fi
     echo "TIGRIS $component offline dependency readiness"
-    "$uv" pip sync --strict --require-hashes --no-config --offline --no-index \
-        "${flags[@]}" --find-links "$wheelhouse" --python "$target/bin/python" "$delta/locks/$component.txt"
-    "$uv" pip check --no-config --offline --python "$target/bin/python"
+    "$target/bin/python" scripts/tigris/bundle.py sync-installed "$uv" "$wheelhouse" \
+        "$delta/locks/$component.txt" "$receipt/$component-pip-check.json" "${flags[@]}"
 done
 
 HF_MODULES_CACHE="${wheelhouse%/*}/hf-modules" "$venv/bin/python" - "$receipt" <<'PY'

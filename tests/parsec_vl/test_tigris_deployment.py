@@ -127,6 +127,80 @@ def test_recovery_rejects_changed_da3_patches(tmp_path, monkeypatch, name):
         bundle.validate_patches()
 
 
+@pytest.mark.parametrize("failure", [None, "extra diagnostic", "wheel digest", "installed metadata", "installed library"])
+def test_cusparselt_tag_exception_is_checksum_bound(tmp_path, monkeypatch, failure):
+    from zipfile import ZipFile
+
+    exception = bundle.CUSPARSELT_TAG_EXCEPTION.copy()
+    wheel = tmp_path / exception["wheel"]
+    receipt = tmp_path / "receipt.json"
+    lock = tmp_path / "da3.txt"
+    library = tmp_path / bundle.CUSPARSELT_LIBRARY
+    library.parent.mkdir(parents=True)
+    library.write_bytes(b"original library")
+    metadata_dir = tmp_path / bundle.CUSPARSELT_DIST_INFO
+    metadata_dir.mkdir()
+    with ZipFile(wheel, "w") as archive:
+        for member, data in (("WHEEL", b"Tag: py3-none-manylinux2014_sbsa\n"), ("METADATA", b"Version: 0.7.1\n")):
+            (metadata_dir / member).write_bytes(data)
+            archive.writestr(f"{bundle.CUSPARSELT_DIST_INFO}/{member}", data)
+    exception["library_sha256"] = bundle.sha256(library)
+    exception["wheel_sha256"] = bundle.sha256(wheel)
+    lock.write_text(f"{exception['package']}=={exception['version']} --hash=sha256:{exception['wheel_sha256']}\n")
+    monkeypatch.setattr(bundle, "CUSPARSELT_TAG_EXCEPTION", exception)
+    monkeypatch.setattr(bundle.platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(bundle, "distribution", lambda _: SimpleNamespace(
+        version=exception["version"], locate_file=tmp_path.joinpath,
+    ))
+    diagnostics = f"Found 1 incompatibility\n{exception['uv_warning']}\n"
+    if failure == "extra diagnostic":
+        diagnostics += "Another package is incompatible\n"
+    monkeypatch.setattr(subprocess, "run", lambda *_, **__: subprocess.CompletedProcess([], 1, "", diagnostics))
+
+    if failure == "extra diagnostic":
+        with pytest.raises(SystemExit) as exc:
+            bundle.check_installed("uv", tmp_path, lock, receipt)
+        assert exc.value.code == 1
+    elif failure:
+        {"wheel digest": wheel, "installed metadata": metadata_dir / "METADATA",
+         "installed library": library}[failure].write_bytes(b"changed")
+        with pytest.raises(ValueError, match="differs"):
+            bundle.check_installed("uv", tmp_path, lock, receipt)
+    else:
+        bundle.check_installed("uv", tmp_path, lock, receipt)
+        result = json.loads(receipt.read_text())
+        assert result["original_uv_diagnostic"] == diagnostics.strip()
+        assert result["library_sha256"] == exception["library_sha256"]
+    assert receipt.exists() is (failure is None)
+
+
+@pytest.mark.parametrize("other_change", [False, True])
+def test_cusparselt_sync_check_reuses_only_the_exact_reinstall(tmp_path, monkeypatch, other_change):
+    exception = bundle.CUSPARSELT_TAG_EXCEPTION
+    changes = [{"name": exception["package"], "version": exception["version"], "action": "reinstalled"}]
+    if other_change:
+        changes.append({"name": "another-package", "version": "1.0", "action": "removed"})
+    monkeypatch.setattr(bundle.platform, "machine", lambda: "aarch64")
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess([], 1, json.dumps({"dry_run": True, "changes": changes}), "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    accepted = []
+    monkeypatch.setattr(bundle, "check_installed", lambda *_, reuse_cusparselt: accepted.append(reuse_cusparselt))
+    options = ("uv", tmp_path, tmp_path / "vllm.txt", tmp_path / "receipt.json")
+    if other_change:
+        with pytest.raises(SystemExit) as exc:
+            bundle.sync_installed(*options, check=True)
+        assert exc.value.code == 1
+    else:
+        bundle.sync_installed(*options, check=True)
+    assert len(calls) == 1 and "--check" in calls[0]
+    assert accepted == ([] if other_change else [True])
+
+
 def test_tigris_cpu_readiness_checks_all_services_and_optional_export(tmp_path, monkeypatch):
     from scripts.sporc import assets
 

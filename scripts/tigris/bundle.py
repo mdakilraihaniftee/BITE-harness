@@ -3,8 +3,13 @@
 import argparse
 import hashlib
 import json
+import platform
 import re
+import subprocess
+import sys
+from importlib.metadata import distribution
 from pathlib import Path
+from zipfile import ZipFile
 
 REPO = Path(__file__).resolve().parents[2]
 BASE_SHA256 = "c12c6158dee4430aa76d336a791b20269baf8c0e840cbc7b121c192fda2c83e2"
@@ -13,6 +18,19 @@ SAM3_REVISION = "2345a4ad109ac29c569da749c91d84f10dc08c40"
 DA3_WHEEL = "depth_anything_3-0.0.0-py3-none-any.whl"
 VLLM_WHEEL = "vllm-0.18.1-cp38-abi3-manylinux_2_31_aarch64.whl"
 VLLM_SHA256 = "7e9e16639114760919ca86b74e8ac4be78e2593cd44ff387477e000a25ab5569"
+CUSPARSELT_LIBRARY = "nvidia/cusparselt/lib/libcusparseLt.so.0"
+CUSPARSELT_DIST_INFO = "nvidia_cusparselt_cu12-0.7.1.dist-info"
+CUSPARSELT_TAG_EXCEPTION = {
+    "package": "nvidia-cusparselt-cu12",
+    "version": "0.7.1",
+    "wheel": "nvidia_cusparselt_cu12-0.7.1-py3-none-manylinux2014_aarch64.whl",
+    "wheel_sha256": "8878dce784d0fac90131b6817b607e803c36e629ba34dc5b433471382196b6a5",
+    "filename_tag": "py3-none-manylinux2014_aarch64",
+    "internal_tag": "py3-none-manylinux2014_sbsa",
+    "library_sha256": "2c677e678d1955a6dedd66274dfe4cc0f930fea6421f1b8a5ec08cbb1ea18b17",
+    "library_build_id": "8ee981059e109c51bd0237483e489caeec9f70e7",
+    "uv_warning": "The package `nvidia-cusparselt-cu12` was built for a different platform",
+}
 PATCHES = {
     "da3-3d835ec-lazy-colmap.patch": "bc055cc0c9682a61331f74b4f67330320c872b25d86149b701b97ab337a61eae",
     "da3-3d835ec-optional-open3d.patch": "f563a7b7afd234acfd50e74f4aba1aed78ab1216f797a4b35a4e548aadbdfb5d",
@@ -70,6 +88,74 @@ def read_lock(path):
         require(name not in pins, f"Duplicate distribution in {path}: {name}")
         pins[name] = (version, digest)
     return pins
+
+
+def check_installed(uv, wheelhouse, lock, receipt, *, reuse_cusparselt=False):
+    result = subprocess.run(
+        [uv, "--color", "never", "--quiet", "pip", "check", "--no-config", "--offline",
+         "--python", sys.executable],
+        check=False, capture_output=True, text=True,
+    )
+    sys.stdout.write(result.stdout)
+    sys.stderr.write(result.stderr)
+    if result.returncode == 0:
+        require(not reuse_cusparselt, "Cannot skip the cuSPARSELt reinstall without its exact uv warning")
+        return
+
+    exception = CUSPARSELT_TAG_EXCEPTION
+    warning = exception["uv_warning"]
+    if (result.returncode != 1 or result.stdout or result.stderr.splitlines() != ["Found 1 incompatibility", warning]
+            or sys.platform != "linux" or platform.machine() != "aarch64"):
+        raise SystemExit(result.returncode)
+
+    name, version = exception["package"], exception["version"]
+    require(read_lock(lock).get(name) == (version, exception["wheel_sha256"]), "cuSPARSELt exception pin differs")
+    wheel = wheelhouse / exception["wheel"]
+    require(sha256(wheel) == exception["wheel_sha256"], "cuSPARSELt exception wheel digest differs")
+    installed = distribution(name)
+    require(installed.version == version, "Installed cuSPARSELt version differs")
+    with ZipFile(wheel) as archive:
+        for filename in ("WHEEL", "METADATA"):
+            member = f"{CUSPARSELT_DIST_INFO}/{filename}"
+            require(installed.locate_file(member).read_bytes() == archive.read(member),
+                    f"Installed cuSPARSELt {filename} differs from the verified wheel")
+    library = installed.locate_file(CUSPARSELT_LIBRARY)
+    require(sha256(library) == exception["library_sha256"], "Installed cuSPARSELt library digest differs")
+    write_json(receipt, {
+        **exception,
+        "decision": "accepted NVIDIA SBSA wheel metadata defect on ARM64 Linux",
+        "installed_library": str(library),
+        "original_uv_diagnostic": result.stderr.strip(),
+        "skipped_same_version_reinstall": reuse_cusparselt,
+    })
+
+
+def sync_installed(uv, wheelhouse, lock, receipt, *, check=False):
+    command = [uv, "pip", "sync", "--strict", "--require-hashes", "--no-config", "--offline", "--no-index",
+               "--find-links", wheelhouse, "--python", sys.executable]
+    if lock.stem == "da3" and not check:
+        command += ["--reinstall-package", "depth-anything-3"]
+    plan = subprocess.run([*command, "--quiet", "--color", "never", "--check", "--output-format", "json", lock],
+                          check=False, capture_output=True, text=True)
+    reuse_cusparselt = False
+    if plan.returncode:
+        try:
+            report = json.loads(plan.stdout)
+            changes = report.get("changes") if report.get("dry_run") is True else None
+        except (ValueError, AttributeError):
+            changes = None
+        exception = CUSPARSELT_TAG_EXCEPTION
+        reuse_cusparselt = (
+            plan.returncode == 1 and not plan.stderr and sys.platform == "linux" and platform.machine() == "aarch64"
+            and changes == [{"name": exception["package"], "version": exception["version"], "action": "reinstalled"}]
+        )
+        if not reuse_cusparselt:
+            if check or plan.returncode != 1 or not isinstance(changes, list) or not changes:
+                sys.stdout.write(plan.stdout)
+                sys.stderr.write(plan.stderr)
+                raise SystemExit(plan.returncode)
+            subprocess.run([*command, lock], check=True)
+    check_installed(uv, wheelhouse, lock, receipt, reuse_cusparselt=reuse_cusparselt)
 
 
 def validate_patches():
@@ -136,6 +222,7 @@ def stage(base, delta):
         "vllm_release_build_cuda": "12.9.1",
         "vllm_wheel_sha256": VLLM_SHA256,
         "torch": TORCH,
+        "wheel_tag_exception": CUSPARSELT_TAG_EXCEPTION,
         "driver_validation": "pending TIGRIS GH200 smoke",
         "scripts_sha256": {name: sha256(recovery / name) for name in RECOVERY_SCRIPTS},
     })
@@ -162,6 +249,7 @@ def verify(base, delta, delta_digest, wheelhouse):
             and compatibility["vllm_release_build_cuda"] == "12.9.1"
             and compatibility["da3_revision"] == DA3_REVISION and compatibility["sam3_revision"] == SAM3_REVISION,
             "Unexpected compatibility receipt")
+    require(compatibility["wheel_tag_exception"] == CUSPARSELT_TAG_EXCEPTION, "Unexpected wheel tag exception")
     scripts = {name: sha256(REPO / "scripts/tigris" / name) for name in RECOVERY_SCRIPTS}
     require(compatibility["scripts_sha256"] == scripts and delta_entries["recover.sh"] == scripts["recover.sh"],
             "The recovery delta was prepared for different deployment scripts")
@@ -192,6 +280,11 @@ def main():
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("check-patches")
     actions.add_parser("da3-receipt").add_argument("wheels", type=Path)
+    sync = actions.add_parser("sync-installed")
+    sync.add_argument("uv")
+    for name in ("wheelhouse", "lock", "receipt"):
+        sync.add_argument(name, type=Path)
+    sync.add_argument("--check", action="store_true")
     for action in ("stage", "verify"):
         command = actions.add_parser(action)
         command.add_argument("base", type=Path)
@@ -206,6 +299,8 @@ def main():
         da3_receipt(args.wheels)
     elif args.action == "stage":
         stage(args.base.resolve(), args.delta.resolve())
+    elif args.action == "sync-installed":
+        sync_installed(args.uv, args.wheelhouse, args.lock, args.receipt, check=args.check)
     else:
         print(json.dumps(verify(args.base.resolve(), args.delta.resolve(), args.delta_digest, args.wheelhouse), indent=2))
 
