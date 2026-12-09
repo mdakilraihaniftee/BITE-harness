@@ -29,7 +29,7 @@ export BITE_TIGRIS_WHEELHOUSE="$scratch/wheels"
 export BITE_TIGRIS_RECEIPT_DIR="$PROJECT_ROOT/logs/tigris/recovery/$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-0}"
 mkdir -p -- "$(dirname -- "$BITE_TIGRIS_RECEIPT_DIR")"
 mkdir -- "$BITE_TIGRIS_RECEIPT_DIR"
-python=$("$UV" python find --offline --managed-python 3.11.18)
+python=$("$UV" python find --offline 3.11.18)
 "$python" scripts/tigris/bundle.py verify "$BITE_TIGRIS_BASE" "$BITE_TIGRIS_DELTA" \
     "$BITE_TIGRIS_DELTA_SHA256" "$BITE_TIGRIS_WHEELHOUSE" > "$BITE_TIGRIS_RECEIPT_DIR/bundle.json"
 tags_wheel=("$BITE_TIGRIS_WHEELHOUSE"/packaging-*-py3-none-any.whl)
