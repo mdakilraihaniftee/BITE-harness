@@ -2,6 +2,7 @@
 
 import argparse
 import fcntl
+import math
 import os
 import platform
 import re
@@ -33,6 +34,16 @@ LAUNCHERS = f"{EXPERIMENTS}/launchers"
 PROFILE_PATH = Path("main/E00_system_profile/duration_estimates.json")
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 ARCHITECTURES = {"sporc": "x86_64", "tigris": "aarch64"}
+TIGRIS_GCC_BIN = Path(
+    "/.autofs/tools/spack/opt/spack/linux-rhel9-neoverse_v2/gcc-11.4.1/"
+    "gcc-12.3.1-py4r4jme2e4tmltm6j3n2gcpzl5oamtk/bin"
+)
+TIGRIS_SMOKE_STRUCTURE = "resource_delayed_observation"
+TIGRIS_SMOKE_EXAMPLE = "countqa_0170_q0"
+TIGRIS_SMOKE_SELECTION = (
+    "TIGRIS smoke-only positive control on the development vent image: use object and vent grounding, "
+    "then require a depth image if vents are detected or a center crop otherwise."
+)
 
 SERVICE_IMPORTS = {
     "vllm": "import torch, torchvision, vllm, transformers, huggingface_hub",
@@ -111,8 +122,20 @@ AutoProcessor.from_pretrained({ocr!r}, local_files_only=True, trust_remote_code=
                     for group, paths in selected.items()})
 
 
+def tigris_compiler() -> dict:
+    identity = {"spack_hash": "py4r4jm", "version": "12.3.1", "target": "aarch64-unknown-linux-gnu"}
+    paths = {"CC": str(TIGRIS_GCC_BIN / "gcc"), "CXX": str(TIGRIS_GCC_BIN / "g++")}
+    for path in paths.values():
+        for field, flag in (("version", "-dumpfullversion"), ("target", "-dumpmachine")):
+            actual = subprocess.check_output([path, flag], text=True, timeout=15).strip()
+            if actual != identity[field]:
+                raise RuntimeError(f"TIGRIS compiler {path} {field}: expected {identity[field]}, got {actual}")
+    os.environ.update(paths)
+    return {**identity, **paths}
+
+
 def job_provenance(output: Path, gpu: dict, runtimes: dict, deployment: str, replicas: dict,
-                   memory_fractions: dict) -> dict:
+                   memory_fractions: dict, compiler: dict | None = None) -> dict:
     venv = Path(os.environ["PARSEC_MAIN_ENV"])
     cfg = services.load()
     compatibility = {
@@ -129,6 +152,8 @@ def job_provenance(output: Path, gpu: dict, runtimes: dict, deployment: str, rep
     }
     if memory_fractions:
         compatibility["memory_fractions"] = memory_fractions
+    if compiler is not None:
+        compatibility["compiler"] = compiler
     hardware = {**compatibility, "fingerprint": fingerprint(compatibility, 64)}
     record = {**hardware, "node": socket.gethostname(), "job_id": os.environ["SLURM_JOB_ID"],
               "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
@@ -149,6 +174,20 @@ def audit(supervisor: Supervisor, run_id: str) -> None:
     supervisor.run(f"audit-{run_id}", [
         sys.executable, f"{EXPERIMENTS}/audit_results.py", "--strict", "--run-dir", str(ROOT / run_id)
     ])
+
+
+def require_tigris_smoke_profile(estimates: dict) -> None:
+    from openvlharness.parsec_vl.agentic.live_tools import LIVE_TOOLS
+
+    missing = []
+    for tool in LIVE_TOOLS:
+        estimate = estimates.get(tool, {})
+        count, median = estimate.get("n"), estimate.get("median_s")
+        if (estimate.get("source") != "development_profile" or type(count) is not int or count < 1
+                or type(median) not in (int, float) or not math.isfinite(median) or median <= 0):
+            missing.append(tool)
+    if missing:
+        raise RuntimeError(f"TIGRIS smoke E0 lacks positive measured warm durations for {', '.join(missing)}")
 
 
 def smoke(supervisor: Supervisor, deployment: str, output: Path, args, record: dict) -> None:
@@ -174,8 +213,13 @@ def smoke(supervisor: Supervisor, deployment: str, output: Path, args, record: d
     profile = ROOT / e0 / PROFILE_PATH
     resume = ["--resume"] if args.resume else []
     if not profile.is_file():
-        supervisor.run("smoke-e0", runner("smoke", "E00", e0, deployment, "--replicas", "A", *resume), timeout=900)
-    if not profile.is_file() or not (read_json(profile) or {}).get("estimates"):
+        repetitions = ["--samples-per-dataset", "3"] if cluster == "tigris" else []
+        supervisor.run("smoke-e0", runner("smoke", "E00", e0, deployment, "--replicas", "A",
+                                          *repetitions, *resume), timeout=900)
+    estimates = (read_json(profile) or {}).get("estimates", {})
+    if cluster == "tigris":
+        require_tigris_smoke_profile(estimates)
+    elif not estimates:
         raise RuntimeError("Development smoke did not produce its pilot E0 profile")
     if cluster == "tigris":
         plans = run / "development-plan"
@@ -183,11 +227,15 @@ def smoke(supervisor: Supervisor, deployment: str, output: Path, args, record: d
             supervisor.run("smoke-plan", [
                 sys.executable, f"{EXPERIMENTS}/exp02_generate_plans.py", "--mode", "smoke", "--split", "development",
                 "--families", "grounding_counting", "--per-family", "1", "--plans-dir", str(plans),
+                "--structures", TIGRIS_SMOKE_STRUCTURE, "--selection-note", TIGRIS_SMOKE_SELECTION,
                 "--estimates-profile", str(profile), "--deployment", deployment,
             ], timeout=300)
         index = read_json(plans / "index.json") or {}
-        if index.get("split") != "development" or len(index.get("plans", [])) != 1:
-            raise RuntimeError("Expected one frozen development smoke investigation")
+        entries = index.get("plans", [])
+        if (index.get("split") != "development" or index.get("selection") != TIGRIS_SMOKE_SELECTION
+                or len(entries) != 1 or entries[0].get("structure") != TIGRIS_SMOKE_STRUCTURE
+                or entries[0].get("source", {}).get("question_id") != TIGRIS_SMOKE_EXAMPLE):
+            raise RuntimeError("Expected the frozen TIGRIS development smoke positive control")
         supervisor.run("smoke-natural", runner(
             "smoke", "E01", prefix, deployment, "--methods", "B7", "--estimates-profile", str(profile),
             "--datasets", "CountQA", "--samples-per-dataset", "1", *resume,
@@ -380,6 +428,7 @@ def main(argv=None) -> int:
         check_cpu(output, checksums=args.action == "prep")
         print(f"CPU readiness passed, evidence at {output}")
         return 0
+    compiler = tigris_compiler() if cluster == "tigris" else None
     devices = gpus.job_allocation()
     assets.selected_paths(assets.roots())
     if cluster == "tigris" and args.action == "smoke":
@@ -409,7 +458,7 @@ def main(argv=None) -> int:
             raise RuntimeError("The allocated GH200 cannot reserve the model and OCR memory budgets")
         if args.action == "smoke":
             os.environ["PARSEC_TIGRIS_LONG_CONTEXT"] = "1"
-    record = job_provenance(output, gpu, runtimes, deployment, replicas, memory_fractions)
+    record = job_provenance(output, gpu, runtimes, deployment, replicas, memory_fractions, compiler)
     print(f"{cluster.upper()} allocation evidence: {output}", flush=True)
     if args.action == "check":
         return 0

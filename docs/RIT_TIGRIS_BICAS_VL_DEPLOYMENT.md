@@ -132,6 +132,10 @@ ls "logs/tigris/parsec/$smoke_job-0"
 
 The smoke records GPU-node ABI, driver and CUDA API in `platform.json`, verifies SM90 placement and the independent PyTorch runtimes, and starts the services with empty job-local kernel caches. Qwen and OCR initially reserve approximately 44 and 13 GiB. Inspect `placement.json` for the CUDA libraries actually mapped by each GPU service, both vLLM logs for selected attention backends and effective dtypes, and `verify-A.json`, `gpu.jsonl` and `cleanup.json` for validation evidence. The smoke checks near-limit multimodal Qwen inference while tools overlap, camera, CPU zoom, grounding, OCR, native-resolution depth, and native-scored B3, B6R and B7 development rollouts. If it stops after checkpointing, confirm the original job ended and rerun the same smoke command and run ID with `--resume`. Review measured contention before accepting the existing logical resource model for colocated hardware. Any required change to scientific assumptions needs separate approval.
 
+TIGRIS GPU jobs set `CC` and `CXX` to the site Spack GCC and G++ under `py4r4jm` after rc-kit activation. Both drivers must report GCC 12.3.1 and target `aarch64-unknown-linux-gnu`. The absolute paths, version, target and Spack hash are recorded in `allocation.json` and `hardware.json` and included in the hardware fingerprint checked by smoke, full E0 and campaign workers. The existing recovery bundles can be reused. Rerun §3 after updating the checkout because the changed runner is a TIGRIS environment fingerprint input.
+
+The smoke requests three E0 calls per tool on development inputs. Repetition zero is cold. Each of the five tools must have a positive finite measured warm median and at least one measured warm call. The fixed-plan positive control freezes `resource_delayed_observation` on CountQA development item `countqa_0170_q0`. The plan grounds the object and vents, then requires depth if the vent probe succeeds or a center crop if it does not. OCR is exercised independently with known text during service verification. Fixed-plan acceptance still requires completed B3, B6R and B7 results with final answers and native scores, including a valid score of zero.
+
 ## 5. Profile one GH200 and compare independent replicas
 
 Run a full E0 on development examples after the smoke succeeds. This produces the TIGRIS profile for the same commit and validated GPU configuration. Use its exact path throughout the campaign.
@@ -412,7 +416,7 @@ grep -E 'starting (verify-A|smoke-natural|smoke-fixed|audit)' "logs/tigris/BITE-
 sacct --jobs "$smoke" --format=JobID,State,Submit,Start,End,Elapsed,AllocTRES,MaxRSS
 ```
 
-Use the smoke stage timestamps and native-scored result counts to record separate pilot rates for natural and fixed-plan rollouts. Keep their elapsed stage times separate from Slurm wait and service initialization. Record sampled memory and utilization from the 15-second job telemetry and the one-second contention diagnostic. Compare isolated and concurrent tool medians, the reported slowdown decision and the full-context result. If the observed shared-GPU contention makes the logical per-tool pools unsuitable, stop before campaign use and review the scientific assumptions.
+Use the smoke stage timestamps and native-scored result counts to record separate pilot rates for natural and fixed-plan rollouts. Keep their elapsed stage times separate from Slurm wait and service initialization. Record sampled memory and utilization from the 15-second job telemetry and the one-second contention diagnostic. The verifier recommends a shared GPU group when the maximum pairwise slowdown exceeds 1.3×. It reports the triple slowdown separately. In historical job `1388502`, the 1.198× pairwise maximum yielded `PER_TOOL_POOLS_ADEQUATE` under this rule and the 1.353× triple slowdown exceeded 1.3×. Use both values when interpreting the approximation for colocated service traffic.
 
 ### 6. Submit independent E0 profiles together
 
@@ -444,11 +448,11 @@ profile_tigris() {
   printf 'Authoritative E0 %s\n' "$profile"
 }
 
-workers=4
+workers=2
 profile_tigris "$workers"
 ```
 
-Set `workers=2` or `workers=1` if the account limits or start estimates favor a smaller run. Once the first E0 completes, use the measured startup and per-experiment rates to compare the remaining wait for each worker count. Use distinct nodes and the compatibility receipt for the selected count.
+Set `workers=1` if the account limits or measured completion estimate favor one worker. Evaluate `workers=4` when the queue and measured rates predict an earlier audited finish, with four comparable E0 profiles from distinct nodes. Once the first E0 completes, use the measured startup and per-experiment rates to compare the remaining wait for each worker count. Use distinct nodes and the compatibility receipt for the selected count.
 
 For the fallback comparison, check PI with `nvidia-smi`. On SPORC use `sinfo -p sporc,sporc-gpu`, `squeue --me --start`, and `sbatch --test-only --account=defake --partition=sporc-gpu --nodes=1 --ntasks=1 --cpus-per-task=16 --mem=128G --gres=gpu:a100:4 --time=12:00:00 --wrap=true`. Use the authorized GPU partition from your account if it differs. RIT's historical averages do not enter this comparison as current wait estimates.
 

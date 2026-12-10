@@ -17,6 +17,7 @@ from openvlharness.parsec_vl.agentic.checkpoints import (
 )
 from openvlharness.parsec_vl.agentic.replicas import deployment, deployment_for_gpus
 from openvlharness.parsec_vl.agentic.run_identity import fingerprint
+from scripts.sporc import run as deployment_run
 from scripts.sporc.gpus import allocation
 from scripts.sporc.run import SERVICE_IMPORTS, check_cpu
 from scripts.tigris import bundle
@@ -34,6 +35,93 @@ def test_gh200_deployment_preserves_existing_gpu_choices():
     assert deployment_for_gpus([2, 3]) == "two_gpu_shared"
     assert deployment_for_gpus([0, 1, 2, 3]) == "four_gpu_replicated"
     assert deployment("tigris_gh200_colocated")["architecture"] != deployment("two_gpu_shared")["architecture"]
+
+
+def test_tigris_smoke_requests_three_e0_repetitions_and_rejects_priors(tmp_path, monkeypatch):
+    from openvlharness.parsec_vl.agentic.live_tools import LIVE_TOOLS
+
+    monkeypatch.setattr(deployment_run, "ROOT", tmp_path)
+    profile = tmp_path / "test-smoke-e0" / deployment_run.PROFILE_PATH
+
+    def run(name, command, *, timeout):
+        assert name == "smoke-e0"
+        assert command[command.index("--samples-per-dataset") + 1] == "3"
+        profile.parent.mkdir(parents=True)
+        profile.write_text(json.dumps({"estimates": {
+            tool: {"source": "prior (montecarlo.PROBE_PRIORS)", "n": 0, "median_s": None} for tool in LIVE_TOOLS
+        }}))
+
+    with pytest.raises(RuntimeError, match="lacks positive measured warm durations"):
+        deployment_run.smoke(SimpleNamespace(run=run), "tigris_gh200_colocated", tmp_path,
+                             SimpleNamespace(run_id="test-smoke", resume=False),
+                             {"cluster": "tigris", "fingerprint": "test", "commit": "test"})
+
+
+@pytest.mark.parametrize("invalid", [{"n": 0}, {"median_s": 0}, {"median_s": float("inf")}, {"source": "prior"}])
+def test_tigris_smoke_requires_warm_measurements_for_every_tool(invalid):
+    from openvlharness.parsec_vl.agentic.live_tools import LIVE_TOOLS
+
+    measured = {"source": "development_profile", "n": 2, "median_s": 0.25}
+    estimates = {tool: measured for tool in LIVE_TOOLS}
+    deployment_run.require_tigris_smoke_profile(estimates)
+    estimates["OCR_Tool"] = {**measured, **invalid}
+    with pytest.raises(RuntimeError, match="OCR_Tool"):
+        deployment_run.require_tigris_smoke_profile(estimates)
+
+
+@pytest.mark.parametrize("outcome,branch", [("ok", "ra"), ("failed", "rb")])
+def test_tigris_smoke_positive_control_executes_guarded_image_actions(outcome, branch):
+    from openvlharness.parsec_vl.agentic.investigations import TOOLS
+    from openvlharness.parsec_vl.agentic.live_tools import run_live, satisfied
+    from openvlharness.parsec_vl.agentic.replay import ReplaySettings
+    from openvlharness.parsec_vl.agentic.workloads import generate_refined
+
+    example = {"dataset": "CountQA", "question_id": deployment_run.TIGRIS_SMOKE_EXAMPLE, "row_position": 260,
+               "question": "How many vents are there? Your final answer should be a single integer."}
+    inv = generate_refined("grounding_counting", deployment_run.TIGRIS_SMOKE_STRUCTURE, 0, example,
+                           dict.fromkeys(TOOLS, 1.0), "development profile")
+    assert {action.tool for action in inv.actions} == {"Visual_Grounding_Tool", "Depth_Estimation_Tool", "Zoom_In_Tool"}
+    assert not satisfied("text", SimpleNamespace(ok=True, data={"text": "  "}))
+
+    def backend(call, memory, prepared):
+        if "query" in prepared.args:
+            boxes = [[100, 100, 900, 900]] if prepared.args["query"] == "object" or outcome == "ok" else []
+            data = {"boxes_normalized": boxes}
+        else:
+            data = {"image": "artifact"}
+        return SimpleNamespace(ok=True, data=data)
+
+    capability = SimpleNamespace(prepare=lambda call, memory: SimpleNamespace(args=call.arguments), run_backend=backend)
+    tools = SimpleNamespace(capabilities=dict.fromkeys(TOOLS, capability), new_memory=lambda _: None)
+    settings = ReplaySettings(capacities=dict.fromkeys((action.pool for action in inv.actions), 1),
+                              workers=4, per_worker_cap=1, budget_cap=3)
+    for method in ("B3", "B6R", "B7"):
+        _, _, policy = suite.method_config(method)
+        result = run_live(inv, policy, settings, tools=tools, images={})
+        assert result["status"] == "COMPLETED", (method, result["failure_reason"])
+        assert result["budget_respected"] and result["measured_outcomes"]["p"] == outcome
+        assert set(result["legal_evidence"]) == {"o", "p", branch}
+
+
+def test_tigris_compiler_overrides_site_shim_and_verifies_both_drivers(monkeypatch):
+    flags = {"-dumpfullversion": "12.3.1\n", "-dumpmachine": "aarch64-unknown-linux-gnu\n"}
+    seen = []
+
+    def version(argv, *, text, timeout):
+        seen.append(tuple(argv))
+        return flags[argv[1]]
+
+    monkeypatch.setattr(deployment_run.subprocess, "check_output", version)
+    monkeypatch.setenv("CC", "/tools/bin/blindfold/gcc")
+    monkeypatch.setenv("CXX", "/tools/bin/blindfold/g++")
+    identity = deployment_run.tigris_compiler()
+    assert identity["spack_hash"] == "py4r4jm"
+    assert identity["CC"] == os.environ["CC"] == str(deployment_run.TIGRIS_GCC_BIN / "gcc")
+    assert identity["CXX"] == os.environ["CXX"] == str(deployment_run.TIGRIS_GCC_BIN / "g++")
+    assert set(seen) == {(identity[name], flag) for name in ("CC", "CXX") for flag in flags}
+    flags["-dumpmachine"] = "x86_64-pc-linux-gnu\n"
+    with pytest.raises(RuntimeError, match="target: expected aarch64"):
+        deployment_run.tigris_compiler()
 
 
 @pytest.mark.parametrize("count", [1, 2, 4])

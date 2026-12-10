@@ -1,6 +1,12 @@
 # BICAS-VL TIGRIS validation
 
-## Offline recovery candidate
+## Native TIGRIS smoke history
+
+The operator reported successful CPU recovery in job `1388344`. Smoke `1388372` reached the institutional compiler shim and failed native Triton compilation. Job `1388502` used Spack GCC 12.3.1 (`py4r4jm`) and passed native kernel execution, CUDA probes, all service and tool checks, and near-limit Qwen inference at 130,938 prompt tokens. Peak sampled GPU memory was 90,608 MiB out of 97,871 MiB. The reported strict audit totals were 22 passes for natural rollouts and 20 for fixed-plan rollouts, with zero failures or warnings. The smoke acceptance gate failed separately for all three fixed-plan methods. Those methods produced native-scored answers, but their required OCR action was unsatisfied on the CountQA vent image.
+
+Job `1388502` reported 1.198× maximum pairwise slowdown and 1.353× triple slowdown. The 1.3× decision threshold applies to the pairwise maximum, so the verifier returned `PER_TOOL_POOLS_ADEQUATE`. The historical smoke and audits remain evidence for that run. A fresh smoke must pass the fixed-plan and warm-duration gates before full E0. [Native smoke commands](RIT_TIGRIS_BICAS_VL_DEPLOYMENT.md#4-run-one-bounded-gh200-smoke)
+
+## Historical offline recovery candidate
 
 Production remains pending native validation. The staged delta reuses the original 281-wheel bundle. Its 15 wheels comprise one rebuilt DA3 wheel, three CUDA 12.9 PyTorch wheels, and eleven revised CUDA libraries. Offline transitive resolution and hash-required sync dry-runs against `aarch64-manylinux_2_34` selected 178 vLLM, 83 SAM3, 152 DA3, and 9 OR-Tools packages. On the replacement artifacts, 58 native ELF objects had direct requirements through glibc 2.28, `GLIBCXX_3.4.22`, and `CXXABI_1.3.11`. The root lock resolved for the same ARM64 target. A local x86-64 offline install and locked check passed with CPython 3.11.2. The managed TIGRIS CPython 3.11.18 and its existing root cache still need their native recovery receipt.
 
