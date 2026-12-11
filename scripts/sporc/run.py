@@ -176,7 +176,7 @@ def audit(supervisor: Supervisor, run_id: str) -> None:
     ])
 
 
-def require_tigris_smoke_profile(estimates: dict) -> None:
+def require_tigris_smoke_profile(estimates: dict, *, cluster: str = "tigris") -> None:
     from openvlharness.parsec_vl.agentic.live_tools import LIVE_TOOLS
 
     missing = []
@@ -187,7 +187,7 @@ def require_tigris_smoke_profile(estimates: dict) -> None:
                 or type(median) not in (int, float) or not math.isfinite(median) or median <= 0):
             missing.append(tool)
     if missing:
-        raise RuntimeError(f"TIGRIS smoke E0 lacks positive measured warm durations for {', '.join(missing)}")
+        raise RuntimeError(f"{cluster.upper()} smoke E0 lacks positive measured warm durations for {', '.join(missing)}")
 
 
 def smoke(supervisor: Supervisor, deployment: str, output: Path, args, record: dict) -> None:
@@ -197,9 +197,14 @@ def smoke(supervisor: Supervisor, deployment: str, output: Path, args, record: d
     )
 
     cluster = record["cluster"]
+    b8_pilot = getattr(args, "b8_pilot", False)
+    controlled = cluster == "tigris" or b8_pilot
+    fixed_methods = ["B3", "B6R", "B7", *(["VTO", "B8", "B8-EarlyCommit"] if b8_pilot else [])]
     prefix = args.run_id or f"{cluster}-smoke-{output.name}"
     run = ROOT / prefix
     identity = {"hardware": record["fingerprint"], "commit": record["commit"], "mode": "smoke"}
+    if b8_pilot:
+        identity["b8_pilot"] = True
     marker = run / f"{cluster}_smoke.json"
     if args.resume:
         if read_json(marker) != identity:
@@ -213,38 +218,40 @@ def smoke(supervisor: Supervisor, deployment: str, output: Path, args, record: d
     profile = ROOT / e0 / PROFILE_PATH
     resume = ["--resume"] if args.resume else []
     if not profile.is_file():
-        repetitions = ["--samples-per-dataset", "3"] if cluster == "tigris" else []
+        repetitions = ["--samples-per-dataset", "3"] if controlled else []
         supervisor.run("smoke-e0", runner("smoke", "E00", e0, deployment, "--replicas", "A",
                                           *repetitions, *resume), timeout=900)
     estimates = (read_json(profile) or {}).get("estimates", {})
-    if cluster == "tigris":
-        require_tigris_smoke_profile(estimates)
+    if controlled:
+        require_tigris_smoke_profile(estimates, cluster=cluster)
     elif not estimates:
         raise RuntimeError("Development smoke did not produce its pilot E0 profile")
-    if cluster == "tigris":
+    if controlled:
+        selection = TIGRIS_SMOKE_SELECTION.replace("TIGRIS", cluster.upper(), 1)
         plans = run / "development-plan"
         if not (plans / "index.json").is_file():
             supervisor.run("smoke-plan", [
                 sys.executable, f"{EXPERIMENTS}/exp02_generate_plans.py", "--mode", "smoke", "--split", "development",
                 "--families", "grounding_counting", "--per-family", "1", "--plans-dir", str(plans),
-                "--structures", TIGRIS_SMOKE_STRUCTURE, "--selection-note", TIGRIS_SMOKE_SELECTION,
+                "--structures", TIGRIS_SMOKE_STRUCTURE, "--selection-note", selection,
                 "--estimates-profile", str(profile), "--deployment", deployment,
             ], timeout=300)
         index = read_json(plans / "index.json") or {}
         entries = index.get("plans", [])
-        if (index.get("split") != "development" or index.get("selection") != TIGRIS_SMOKE_SELECTION
+        if (index.get("split") != "development" or index.get("selection") != selection
                 or len(entries) != 1 or entries[0].get("structure") != TIGRIS_SMOKE_STRUCTURE
                 or entries[0].get("source", {}).get("question_id") != TIGRIS_SMOKE_EXAMPLE):
-            raise RuntimeError("Expected the frozen TIGRIS development smoke positive control")
+            raise RuntimeError(f"Expected the frozen {cluster.upper()} development smoke positive control")
+        pilot_replica = ["--replicas", "A"] if b8_pilot else []
         supervisor.run("smoke-natural", runner(
             "smoke", "E01", prefix, deployment, "--methods", "B7", "--estimates-profile", str(profile),
-            "--datasets", "CountQA", "--samples-per-dataset", "1", *resume,
+            "--datasets", "CountQA", "--samples-per-dataset", "1", *pilot_replica, *resume,
         ), timeout=2100)
         fixed = prefix + "-fixed"
         supervisor.run("smoke-fixed", [
             sys.executable, f"{EXPERIMENTS}/exp02_conditional_execution.py", "--mode", "smoke", "--split", "development",
-            "--deployment", deployment, "--live-counterpart", "--plans", str(plans), "--methods", "B3,B6R,B7",
-            "--run-id", fixed, "--estimates-profile", str(profile), "--execute", *resume,
+            "--deployment", deployment, "--live-counterpart", "--plans", str(plans), "--methods", ",".join(fixed_methods),
+            "--run-id", fixed, "--estimates-profile", str(profile), "--execute", *pilot_replica, *resume,
         ], timeout=2100)
         audit(supervisor, fixed)
     else:
@@ -262,11 +269,17 @@ def smoke(supervisor: Supervisor, deployment: str, output: Path, args, record: d
             raise RuntimeError(f"Invalid smoke result schema for {directory}")
         scored = {row["method"] for row in records if row["status"] in COMPLETED_STATUSES and row.get("final_answer")
                   and row.get("official_score") is not None}
-        required = {"B3", "B6R", "B7"} if cluster == "tigris" and result_run == fixed else {"B7"}
+        fixed_population = controlled and result_run == fixed
+        required = set(fixed_methods) if fixed_population else {"B7"}
         if required - scored:
             raise RuntimeError(f"Missing completed native-scored answers in {directory}: {sorted(required - scored)}")
+        if b8_pilot and fixed_population:
+            timed = {row["method"] for row in records if (row.get("scheduling") or {}).get("timed_mode")}
+            if {"B8", "VTO", "B8-EarlyCommit"} - timed:
+                raise RuntimeError("Missing B8 timed scheduling receipts")
     atomic_write_json(output / "smoke-passed.json", {"run": prefix, "profile": str(profile), "at": utc_now(),
-                                                    "hardware": record["fingerprint"], "commit": record["commit"]})
+                                                    "hardware": record["fingerprint"], "commit": record["commit"],
+                                                    **({"b8_pilot": True} if b8_pilot else {})})
 
 
 def profile_stage(supervisor: Supervisor, args, deployment: str) -> None:
@@ -371,14 +384,18 @@ def campaign(supervisor: Supervisor, args, deployment: str, record: dict) -> Non
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("prep", "check", "smoke", "e0", "main", "essential", "complete",
-                                            "remaining", "worker", "cpu", "merge"))
+                                            "remaining", "worker", "cpu", "merge", "b8-worker", "b8-calibration"))
     parser.add_argument("--run-id")
     parser.add_argument("--main-run")
     parser.add_argument("--profile", type=Path)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--full-dataset", action="store_true")
-    parser.add_argument("--prepare-shards", type=int, choices=(1, 2, 4))
+    parser.add_argument("--b8-pilot", action="store_true", help="add VTO, B8 and EarlyCommit to the development smoke")
+    parser.add_argument("--prepare-shards", type=int)
     parser.add_argument("--shard-index", type=int)
+    parser.add_argument("--b8-inventory", type=Path)
+    parser.add_argument("--b8-calibration-plans", type=Path)
+    parser.add_argument("--b8-pilot-receipt", type=Path)
     parser.add_argument("--comparability", type=Path)
     parser.add_argument("--experiments")
     args = parser.parse_args(argv)
@@ -386,6 +403,15 @@ def main(argv=None) -> int:
     dispatch = args.action in ("worker", "cpu", "merge")
     if (has_campaign or dispatch or args.action == "e0" or args.resume) and not args.run_id:
         parser.error("Provide a stable --run-id")
+    if args.action == "b8-calibration" and (not args.b8_calibration_plans or not args.profile or not args.run_id):
+        parser.error("b8-calibration requires --b8-calibration-plans, --profile and --run-id")
+    if args.action == "b8-worker":
+        if args.b8_inventory is None or args.shard_index is None or not args.run_id:
+            parser.error("b8-worker requires --b8-inventory, --shard-index and --run-id")
+    elif args.b8_inventory is not None:
+        parser.error("--b8-inventory requires b8-worker")
+    if args.b8_pilot and args.action != "smoke":
+        parser.error("--b8-pilot is available only for smoke")
     if args.run_id and not RUN_ID.fullmatch(args.run_id):
         parser.error("Invalid --run-id")
     if has_campaign and args.profile is None:
@@ -405,7 +431,9 @@ def main(argv=None) -> int:
         os.environ["PARSEC_TIGRIS_QWEN_SNAPSHOT"] = str(assets.model_snapshot(assets.roots()["hub"], "qwen"))
     if args.prepare_shards and (cluster != "tigris" or not has_campaign or args.full_dataset):
         parser.error("--prepare-shards applies only to the full planned TIGRIS campaigns")
-    if args.prepare_shards in (2, 4) and not args.comparability:
+    if args.prepare_shards is not None and args.prepare_shards < 1:
+        parser.error("Shard count must be positive")
+    if (args.prepare_shards or 0) > 1 and not args.comparability:
         parser.error("Multiple workers require a successful TIGRIS --comparability report")
     if dispatch and cluster != "tigris":
         parser.error("Independent dispatch requires TIGRIS")
@@ -465,13 +493,68 @@ def main(argv=None) -> int:
     if cluster == "tigris" and args.action != "smoke":
         smoke_reports = output.parent.glob("*/smoke-passed.json")
         if not any((report := read_json(path) or {}).get("hardware") == record["fingerprint"]
-                   and report.get("commit") == record["commit"] for path in smoke_reports):
+                   and report.get("commit") == record["commit"]
+                   and (args.action not in ("b8-worker", "b8-calibration") or report.get("b8_pilot") is True) for path in smoke_reports):
             raise RuntimeError("Run a successful TIGRIS physical smoke for this hardware and commit first")
     os.environ["PARSEC_SPORC_HARDWARE"] = str(output / "hardware.json")
     os.environ["PARSEC_SPORC_DEPLOYMENT"] = deployment
     lock_id = args.run_id or f"smoke-{output.name}"
-    if args.action == "worker":
+    if args.action in ("worker", "b8-worker"):
         lock_id += f"-worker-{args.shard_index}"
+    b8_command = None
+    if args.action == "b8-worker":
+        from openvlharness.parsec_vl.agentic.b8_registry import (
+            check_pilot_release,
+            read_inventory,
+            shard_tasks,
+            worker_command,
+        )
+
+        if cluster == "tigris" and expected != 1:
+            parser.error("Each TIGRIS B8 worker requires one GH200")
+        inventory = read_inventory(args.b8_inventory)
+        assigned = shard_tasks(inventory, args.shard_index)
+        if (inventory.get("hardware") or {}).get("fingerprint") != record["fingerprint"]:
+            raise RuntimeError("B8 worker hardware differs from its frozen references")
+        if not assigned or any(task["disposition"] != "READY" for task in assigned):
+            raise RuntimeError("B8 shard requires verified operating points and hardware-bound calibration")
+        if inventory["replicas"] > 1 and cluster == "tigris":
+            comparison = read_json(args.comparability) if args.comparability else {}
+            if (not comparison or not comparison.get("passed") or comparison.get("cluster") != cluster
+                    or comparison.get("hardware") != record["fingerprint"]
+                    or len(set(comparison.get("nodes", []))) != inventory["replicas"]
+                    or record["node"] not in comparison.get("nodes", [])
+                    or inventory["profiles"]["estimates"]["sha256"] not in comparison.get("profiles", [])):
+                raise RuntimeError("B8 independent workers require matching distinct-node E0 comparability")
+        if inventory["mode"] == "core":
+            pilot = (read_json(args.b8_pilot_receipt) or {}) if args.b8_pilot_receipt else {}
+            check_pilot_release(pilot, inventory, record["fingerprint"])
+        phase_run = f"{args.run_id}-shard-{args.shard_index}"
+        b8_command = worker_command(inventory, args.b8_inventory, args.shard_index, args.run_id, deployment,
+                                    python=sys.executable, entrypoint=f"{EXPERIMENTS}/exp02_conditional_execution.py",
+                                    resume=args.resume)
+        worker_receipt = ROOT / phase_run / "b8-worker.json"
+        worker_record = {"inventory": inventory["fingerprint"], "source": inventory["source"],
+                         "hardware": record["fingerprint"], "node": record["node"], "job_id": record["job_id"],
+                         "shard": args.shard_index}
+        previous = read_json(worker_receipt) or {}
+        if args.resume and previous and any(
+                previous.get(key) != worker_record[key] for key in ("inventory", "source", "hardware", "node", "shard")):
+            raise RuntimeError("B8 resume requires the original shard and qualified node")
+    if args.action == "b8-calibration":
+        from openvlharness.parsec_vl.agentic.launch import profile_problems
+
+        problems = profile_problems(args.profile, deployment)
+        if problems:
+            raise RuntimeError(f"Invalid B8 calibration E0: {problems}")
+        calibration_command = [
+            sys.executable, f"{EXPERIMENTS}/exp02_conditional_execution.py", "--mode", "full",
+            "--split", "development", "--deployment", deployment, "--replicas", "A",
+            "--run-id", args.run_id, "--live-counterpart", "--execute", "--record-artifact-timing",
+            "--plans", str(args.b8_calibration_plans), "--estimates-profile", str(args.profile),
+        ]
+        if args.resume:
+            calibration_command.append("--resume")
     lock_dir = REPO / "logs" / cluster / "campaign-locks"
     lock_dir.mkdir(exist_ok=True)
     with (lock_dir / f"{lock_id}.lock").open("a") as lock, tempfile.TemporaryDirectory(prefix="parsec-sporc-") as runtime:
@@ -490,8 +573,24 @@ def main(argv=None) -> int:
             elif args.action == "worker":
                 atomic_write_json(ROOT / args.run_id / "dispatch" / f"allocation-{args.shard_index}.json", record)
                 supervisor.run(f"worker-{args.shard_index}", dispatch_cmd)
+            elif args.action == "b8-calibration":
+                atomic_write_json(ROOT / args.run_id / "b8-worker.json",
+                                  {"job_id": record["job_id"], "hardware": record["fingerprint"]})
+                supervisor.run("b8-calibration", calibration_command)
+                audit(supervisor, args.run_id)
+            elif args.action == "b8-worker":
+                atomic_write_json(worker_receipt, {**worker_record, "state": "RUNNING"})
+                try:
+                    supervisor.run(f"b8-worker-{args.shard_index}", b8_command)
+                    audit(supervisor, phase_run)
+                except (RuntimeError, OSError, InterruptedError, subprocess.SubprocessError):
+                    atomic_write_json(worker_receipt, {**worker_record, "state": "FAILED"})
+                    raise
             else:
                 campaign(supervisor, args, deployment, record)
+    if b8_command:
+        atomic_write_json(worker_receipt, {**worker_record, "state": "COMPLETED",
+                                          "strict_audit": True, "services_verified": True})
     return 0
 
 

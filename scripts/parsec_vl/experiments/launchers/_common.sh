@@ -103,8 +103,8 @@ parse_args() {
     [[ "$RUN_ID" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "invalid --run-id $RUN_ID"
     if [[ -n "$SHARDS" ]]; then
         [[ "${CLUSTER:-}" == tigris && "$SCALE" == full && $EXECUTE -eq 1 && $FULL_DATASET -eq 0 &&
-           $OPTIONAL -eq 0 && $SEARCH -eq 0 && "$SHARDS" =~ ^[124]$ ]] \
-            || die "--prepare-shards requires an executing full TIGRIS run with 1, 2 or 4 shards"
+           $OPTIONAL -eq 0 && $SEARCH -eq 0 && "$SHARDS" =~ ^[1-9][0-9]*$ ]] \
+            || die "--prepare-shards requires an executing full TIGRIS run and a positive shard count"
     fi
     return 0
 }

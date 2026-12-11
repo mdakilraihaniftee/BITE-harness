@@ -53,6 +53,14 @@ class PolicyConfig:
         return d
 
 
+@dataclass(frozen=True)
+class TimedPolicyConfig(PolicyConfig):
+    structural_level: str | None = None
+    delay_insurance: bool = True
+    waiting_gate: bool = True
+    early_commit: bool = False
+
+
 BASELINES = {
     "B2": PolicyConfig("B2", label="Multi-Agent Sequential", serial=True),
     "B3": PolicyConfig("B3", label="Multi-Agent Parallel (ready actions)"),
@@ -84,6 +92,19 @@ BASELINES["B6DR"] = replace(BASELINES["B6D"], method="B6DR", label="Factorial fu
                             budget_reservation=True)
 FACTORIAL = {("off", "off"): "B6", ("off", "on"): "B6R", ("on", "off"): "B6D", ("on", "on"): "B6DR"}
 FACTORIAL_METHODS = ("B6", "B6R", "B6D", "B6DR")
+_B8 = TimedPolicyConfig("B8", label="Verified Commit-Late BICAS-VL", structural_level="E")
+BASELINES.update({
+    "B8": _B8,
+    "B6R-T": replace(_B8, method="B6R-T", label="Generic protected timed scheduling", structural_level=None),
+    "VTO": replace(_B8, method="VTO", label="Verified Timed Optimizer", structural_level=None),
+    "B8-EarlyCommit": replace(_B8, method="B8-EarlyCommit", label="Matched verified early commitment", early_commit=True),
+    "B8-LevelB": replace(_B8, method="B8-LevelB", label="Timed precedence-only deductions", structural_level="B"),
+    "B8-NoTimer": replace(_B8, method="B8-NoTimer", label="Historical no-delay-refinement alias", delay_insurance=False),
+    "B8-NoDelayRefine": replace(_B8, method="B8-NoDelayRefine", label="Verified incumbent without delay refinement",
+                                delay_insurance=False),
+    "B8-NoWait": replace(_B8, method="B8-NoWait", label="Verified timing without the waiting gate", waiting_gate=False),
+})
+
 
 # Per-decision reason codes (assignment section 55). CONDITIONED_INFORMATION is assigned offline
 # (phase4_adapter.conditioned_separation on the reached states), never online.
@@ -193,6 +214,16 @@ def bottom_levels(view: View, possible: set) -> dict[str, float]:
 class Decision:
     selected: list          # [(aid, speculative, reason)]
     trace: dict
+    wakeup: float | None = None
+
+
+def create_policy(config: PolicyConfig, inv: Investigation, settings):
+    resources = {"capacities": settings.capacities, "workers": settings.workers, "per_worker": settings.per_worker_cap}
+    if isinstance(config, TimedPolicyConfig):
+        from .commit_late import CommitLatePolicy
+
+        return CommitLatePolicy(config, inv, settings=settings, **resources)
+    return Policy(config, inv, **resources)
 
 
 class Policy:

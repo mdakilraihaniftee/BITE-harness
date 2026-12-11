@@ -63,10 +63,12 @@ def tool_schemas() -> list[dict]:
     """Function schemas of the deployed plan tools (from the agent configuration; no service call)."""
     global _SCHEMAS
     if _SCHEMAS is None:
-        from .live_tools import LiveTools
+        from openvlharness.capabilities import depth, grounding, ocr, zoom
 
-        caps = LiveTools().capabilities
-        _SCHEMAS = [caps[n].schema for n in PLANNER_TOOLS]
+        capabilities = (ocr.Capability, grounding.Capability, zoom.Capability, depth.Capability)
+        if tuple(cap.name for cap in capabilities) != PLANNER_TOOLS:
+            raise RuntimeError("Static planner schemas differ from the declared tools")
+        _SCHEMAS = [cap.schema for cap in capabilities]
     return _SCHEMAS
 ELIGIBILITY_RULES = {
     "syntactically_valid": "tool call present, canonical plan parses, investigations.validate accepts it "

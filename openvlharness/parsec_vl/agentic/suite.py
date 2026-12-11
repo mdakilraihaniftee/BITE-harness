@@ -67,6 +67,11 @@ class Context:
     command: str = ""
     split: str = "test"                       # test (confirmatory populations) | development (pilots)
     estimates_profile: str | None = None      # frozen E0 duration_estimates.json (development profiling)
+    b8_inventory: Path | None = None
+    b8_shard: int | None = None
+    duration_profile: Path | None = None
+    duration_regime: str = "warm_fixed_plan"
+    duration_vector: str = "nominal"
     campaign_profile: str | None = None
     deployment: str = "two_gpu_shared"        # services.yaml deployments (physical execution architecture)
     replicas: list = field(default_factory=lambda: ["A"])
@@ -362,7 +367,7 @@ def conditional_job(ctx: Context, eid: str, inv: Investigation, token: str, *, s
                     perturbation: str = "R0", durations_override: Callable | None = None,
                     settings_extra: dict | None = None, world_override: int | None = None,
                     estimate_inv: Investigation | None = None, label_extra: dict | None = None,
-                    fp_extra: dict | None = None) -> Job:
+                    fp_extra: dict | None = None, fixed_limits: dict | None = None) -> Job:
     method, variant, cfg = method_config(token)
     mode = conditional_mode(ctx, eid)
     if budget_level == "OP":
@@ -379,7 +384,8 @@ def conditional_job(ctx: Context, eid: str, inv: Investigation, token: str, *, s
     # Budget identity is the *effective* cap, not the level name: two levels that resolve to the
     # same cap for this investigation are one configuration (reused, never re-executed, and
     # reported as one distinct condition; see budget_distinctness).
-    cap = budget_for(budget_level, inv, ctx.config["budgets"]["levels"]) if budget_level else None
+    cap = (fixed_limits["budget"] if fixed_limits is not None else
+           budget_for(budget_level, inv, ctx.config["budgets"]["levels"]) if budget_level else None)
     fp = {"plan": inv.plan_id, "sched_plan": sched_inv.plan_id, "policy": behaviour(cfg), "seed": seed,
           "budget_cap": cap, "deadline_level": deadline_level, "capacities": capacities or "default",
           "workers": key["workers"], "perturbation": perturbation, "mode": mode,
@@ -388,11 +394,18 @@ def conditional_job(ctx: Context, eid: str, inv: Investigation, token: str, *, s
           "resources": ctx.config["resources"]["default"], "per_worker": ctx.config["resources"]["per_worker_cap"]}
     if mode == "FIXED_PLAN_LIVE":
         fp["architecture"] = deployment_architecture(ctx)
+        if ctx.duration_profile:
+            from .run_identity import file_sha256
+
+            fp["contextual_durations"] = {"sha256": file_sha256(ctx.duration_profile), "regime": ctx.duration_regime,
+                                         "estimates": "p50", "witness": "p90_empirical"}
     answer = mode == "FIXED_PLAN_LIVE" and answers_enabled(ctx, eid) and (inv.source or {}).get("dataset") is not None
     if answer:
         from .answering import prompt_identity
 
         fp["answer"] = {"prompt_sha256": prompt_identity(), "models": ctx.config["models"]["primary"]}
+    if fixed_limits is not None:
+        fp["fixed_limits"] = fixed_limits
     if fp_extra:
         fp.update(fp_extra)
 
@@ -424,8 +437,17 @@ def conditional_job(ctx: Context, eid: str, inv: Investigation, token: str, *, s
         return rec
 
     def run() -> dict:
-        settings, refs = settings_for(ctx, inv, budget_level=budget_level, deadline_level=deadline_level,
-                                      capacities=capacities, workers=workers, **(settings_extra or {}))
+        if fixed_limits is None:
+            settings, refs = settings_for(ctx, inv, budget_level=budget_level, deadline_level=deadline_level,
+                                          capacities=capacities, workers=workers, **(settings_extra or {}))
+        else:
+            resources = ctx.config["resources"]
+            settings = ReplaySettings(capacities=capacities or dict(resources["default"]),
+                                      workers=workers or resources["workers"], per_worker_cap=resources["per_worker_cap"],
+                                      budget_cap=cap, deadline=fixed_limits["deadline_s"],
+                                      coordination_seconds=ctx.config["replay"]["coordination_seconds"],
+                                      **(settings_extra or {}))
+            refs = {"source": "verified frozen B8 operating-point inventory"}
         limits = {"budget_level": budget_level, "budget_cap": settings.budget_cap,
                   "deadline_level": deadline_level, "deadline_s": settings.deadline}
         if mode == "FIXED_PLAN_LIVE":
@@ -500,10 +522,42 @@ def live_conditional(ctx: Context, inv: Investigation, cfg: PolicyConfig, settin
     if src.get("dataset") is None:
         return {"status": "INVALID_PLAN", "failure_reason": "investigation has no benchmark images"}
     images, _ = example_images(src["dataset"], int(src["row_position"]), artifact_dir(ctx))
+    calibrated = None
+    pixels = {}
+    instrumented = ctx.b8_inventory or ctx.config.get("record_artifact_timing")
+    if ctx.duration_profile or instrumented:
+        from PIL import Image
+
+        for alias, path in images.items():
+            with Image.open(path) as image:
+                pixels[alias] = image.width * image.height
+    if ctx.duration_profile:
+        from .duration_profile import investigation_vectors, load_frozen_profile
+        from .run_identity import file_sha256, job_hardware
+
+        document = read_json(ctx.duration_profile) or {}
+        profile = load_frozen_profile(document, job_hardware())
+        calibrated = investigation_vectors(profile, inv, deployment=ctx.deployment, regime=ctx.duration_regime,
+                                           pixels_by_alias=pixels)
+        if calibrated["status"] != "EMPIRICAL":
+            return {"status": "MISSING_DEPENDENCY",
+                    "failure_reason": f"Duration profile lacks matched contexts for {calibrated['missing']}"}
+        calibrated["provenance"] = {"sha256": file_sha256(ctx.duration_profile),
+                                    "fingerprint": document["fingerprint"],
+                                    "training": document["provenance"], "regime": ctx.duration_regime}
+        settings = replace(settings, extra={**settings.extra, "nominal_durations_s": calibrated["nominal_s"],
+                                            "witness_durations_s": calibrated["conservative_s"],
+                                            "witness_model": "empirical_p90"})
+    if instrumented:
+        settings = replace(settings, extra={**settings.extra, "record_artifact_timing": True, "input_pixels": pixels})
     warm_up(ctx, inv, images)
     result = run_live(inv, cfg, settings, tools=ctx._live_tools, images=images,
                       per_call_timeout=ctx.per_task_timeout or ctx.config["live"]["per_call_timeout_seconds"])
-    return conditional_fields(inv, result, refs, durations_source="measured on physical tools")
+    fields = conditional_fields(inv, result, refs, durations_source="measured on physical tools")
+    if calibrated is not None:
+        fields["timing"]["duration_profile_context"] = calibrated
+        fields["timing"]["duration_profile_vector"] = {"estimates": "p50", "witness": "p90_empirical"}
+    return fields
 
 
 def warm_up(ctx: Context, inv: Investigation, images: dict[str, str]) -> None:
@@ -758,7 +812,55 @@ def live_guard(ctx: Context, eid: str, inv: Investigation, job: Job) -> Job:
     return job
 
 
+def jobs_b8_physical(ctx: Context) -> list[Job]:
+    from .b8_registry import load_plans, read_inventory, shard_tasks
+
+    inventory = read_inventory(ctx.b8_inventory)
+    index, plans = load_plans(Path(inventory["plans"]))
+    if ctx.split != index["split"]:
+        raise ValueError("B8 physical job split differs from its frozen inventory")
+    if inventory["mode"] == "core" and ctx.campaign_profile == "development":
+        raise ValueError("Independent inventory requires the core physical protocol")
+    duration_path = str(ctx.duration_profile.resolve()) if ctx.duration_profile else None
+    estimates_path = str(Path(ctx.estimates_profile).resolve()) if ctx.estimates_profile else None
+    if inventory["profiles"].get("duration", {}).get("path") != duration_path:
+        raise ValueError("B8 worker must use the frozen duration profile")
+    if inventory["profiles"].get("estimates", {}).get("path") != estimates_path:
+        raise ValueError("B8 worker must use the frozen E0 profile")
+    resources = ctx.config["resources"]
+    runtime = {"capacities": resources["default"], "workers": resources["workers"],
+               "per_worker": resources["per_worker_cap"]}
+    if runtime != inventory["resources"]:
+        raise ValueError("B8 worker capacities differ from the calibrated reference")
+    by_id = {plan.plan_id: plan for plan in plans}
+    jobs = []
+    for task in shard_tasks(inventory, ctx.b8_shard):
+        inv = by_id[task["plan_id"]]
+        job = conditional_job(ctx, "E02L", inv, task["method"], fixed_limits={
+            "budget": task["budget"], "deadline_s": task["deadline_s"]},
+            settings_extra={"extra": inventory["timing"]},
+            label_extra={"b8_task": task["id"], "operating_point": task["point"]},
+            fp_extra={"b8_inventory": inventory["fingerprint"], "b8_task": task["id"]})
+        if task["disposition"] != "READY":
+            job = Job(job.key, job.fp, None, "NOT_APPLICABLE", task["disposition"])
+        else:
+            job = live_guard(ctx, "E02L", inv, job)
+        jobs.append(job)
+    return jobs
+
+
 def jobs_E02L(ctx: Context) -> list[Job]:
+    if ctx.b8_inventory:
+        return jobs_b8_physical(ctx)
+    if ctx.config.get("record_artifact_timing") and ctx.config.get("plans_dir"):
+        from .b8_registry import load_plans
+
+        index, plans = load_plans(Path(ctx.config["plans_dir"]))
+        if index.get("split") != "development" or ctx.split != "development" or len(plans) > 24:
+            raise ValueError("Artifact calibration requires at most 24 frozen development plans")
+        return [live_guard(ctx, "E02L", inv, conditional_job(
+            ctx, "E02L", inv, method, fp_extra={"artifact_calibration": True}))
+            for inv in plans for method in (ctx.methods or ["B3", "B6R"])]
     methods = ctx.methods or ctx.config["methods"].get("E02L") or ctx.config["methods"]["E02"]
     return [live_guard(ctx, "E02L", inv, conditional_job(ctx, "E02L", inv, m, seed=sd))
             for inv in live_population(ctx, "E02L") for m in methods for sd in seeds(ctx)]
@@ -1931,7 +2033,8 @@ def base_record(ctx: Context, eid: str, job: Job) -> dict:
         if job.key.get("execution_mode") in ("LIVE", "FIXED_PLAN_LIVE") else None,
         status="NOT_EXECUTED", **{x: k[x] for x in ("perturbation", "investigation_id", "comparator", "tool",
                                                      "repetition", "item", "group_id", "base_plan_id",
-                                                     "oracle_comparator", "note", "row_position", "plan_condition") if x in k})
+                                                     "oracle_comparator", "note", "row_position", "plan_condition",
+                                                     "operating_point", "b8_task") if x in k})
 
 
 def _jsonable(value):
@@ -1988,6 +2091,8 @@ def new_context(args, *, suite: str | None) -> Context:
     overrides = {}
     config = load_config(args.mode, suite, include_optional=getattr(args, "include_optional", False),
                          overrides=overrides)
+    if getattr(args, "record_artifact_timing", False):
+        config["record_artifact_timing"] = True
     root = Path(getattr(args, "output_dir", None) or REPO / OUTPUT_ROOT)
     run_id = getattr(args, "run_id", None) or getattr(args, "main_run", None) or new_run_id(args.mode, suite or "exp")
     run_dir = root / run_id
@@ -2013,6 +2118,11 @@ def new_context(args, *, suite: str | None) -> Context:
         command=" ".join(getattr(args, "_argv", []) or []),
         split=getattr(args, "split", None) or "test",
         estimates_profile=getattr(args, "estimates_profile", None),
+        b8_inventory=getattr(args, "b8_inventory", None),
+        b8_shard=getattr(args, "b8_shard", None),
+        duration_profile=getattr(args, "duration_profile", None),
+        duration_regime=getattr(args, "duration_regime", "warm_fixed_plan"),
+        duration_vector=getattr(args, "duration_vector", "nominal"),
         concurrent_offline=bool(getattr(args, "concurrent_offline", False)),
         **_deployment_fields(args))
 

@@ -57,6 +57,49 @@ def test_tigris_smoke_requests_three_e0_repetitions_and_rejects_priors(tmp_path,
                              {"cluster": "tigris", "fingerprint": "test", "commit": "test"})
 
 
+def test_b8_smoke_uses_timed_methods_only_in_fixed_rollouts(tmp_path, monkeypatch):
+    from openvlharness.parsec_vl.agentic import result_schema
+    from openvlharness.parsec_vl.agentic.live_tools import LIVE_TOOLS
+
+    monkeypatch.setattr(deployment_run, "ROOT", tmp_path)
+    monkeypatch.setattr(result_schema, "validate_record", lambda row: [])
+    label = "b8-smoke"
+    measured = {tool: {"source": "development_profile", "n": 2, "median_s": 1} for tool in LIVE_TOOLS}
+
+    def run(name, argv, **kwargs):
+        def write(path, contents):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents)
+
+        if name == "smoke-e0":
+            assert argv[argv.index("--samples-per-dataset") + 1] == "3"
+            write(tmp_path / f"{label}-e0" / deployment_run.PROFILE_PATH, json.dumps({"estimates": measured}))
+        elif name == "smoke-plan":
+            selection = argv[argv.index("--selection-note") + 1]
+            index = {"split": "development", "selection": selection, "plans": [{
+                "structure": deployment_run.TIGRIS_SMOKE_STRUCTURE,
+                "source": {"question_id": deployment_run.TIGRIS_SMOKE_EXAMPLE},
+            }]}
+            write(tmp_path / label / "development-plan/index.json", json.dumps(index))
+        elif name == "smoke-natural":
+            assert argv[argv.index("--methods") + 1] == "B7"
+            row = {"method": "B7", "status": "COMPLETED", "final_answer": "1", "official_score": 0.0}
+            write(tmp_path / label / "main/E01_natural_vqa/raw_results.jsonl", json.dumps(row) + "\n")
+        elif name == "smoke-fixed":
+            methods = argv[argv.index("--methods") + 1].split(",")
+            assert methods == ["B3", "B6R", "B7", "VTO", "B8", "B8-EarlyCommit"]
+            rows = [{"method": m, "status": "COMPLETED", "final_answer": "1", "official_score": 0.0,
+                     "scheduling": {"timed_mode": "VERIFIED_WAITING"} if m in ("VTO", "B8", "B8-EarlyCommit") else {}}
+                    for m in methods]
+            write(tmp_path / f"{label}-fixed/main/E02L_conditional_execution_live/raw_results.jsonl",
+                  "".join(json.dumps(row) + "\n" for row in rows))
+
+    deployment_run.smoke(SimpleNamespace(run=run), "two_gpu_shared", tmp_path,
+                         SimpleNamespace(run_id=label, resume=False, b8_pilot=True),
+                         {"cluster": "sporc", "fingerprint": "test", "commit": "test"})
+    assert json.loads((tmp_path / "smoke-passed.json").read_text())["b8_pilot"] is True
+
+
 @pytest.mark.parametrize("invalid", [{"n": 0}, {"median_s": 0}, {"median_s": float("inf")}, {"source": "prior"}])
 def test_tigris_smoke_requires_warm_measurements_for_every_tool(invalid):
     from openvlharness.parsec_vl.agentic.live_tools import LIVE_TOOLS
@@ -124,7 +167,7 @@ def test_tigris_compiler_overrides_site_shim_and_verifies_both_drivers(monkeypat
         deployment_run.tigris_compiler()
 
 
-@pytest.mark.parametrize("count", [1, 2, 4])
+@pytest.mark.parametrize("count", [1, 2, 3, 4, 5])
 def test_assignment_stable_with_matched_arms_reuse_and_independent_repeat_ids(count):
     def job(key, question, config):
         return SimpleNamespace(rollout_key=key, rollout_fingerprint=config, key={"question_id": question})
@@ -154,6 +197,10 @@ def test_tigris_comparability_uses_full_profiles_on_distinct_nodes(tmp_path):
     documents[1]["estimates"]["depth"]["median_s"] = 1.2
     paths[1].write_text(json.dumps(documents[1]))
     assert distributed.compare_profiles(paths)["passed"]
+    third = tmp_path / "3"
+    third.write_text(json.dumps({**documents[0], "allocation": {"node": "gh-03"}}))
+    receipt = distributed.compare_profiles([*paths, third])
+    assert receipt["passed"] and len(receipt["nodes"]) == 3
     with pytest.raises(RuntimeError, match="different compute nodes"):
         distributed.compare_profiles([paths[0], paths[0]])
 

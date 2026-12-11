@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from .investigations import Investigation, PlanInvalid, validate
-from .policies import Policy, PolicyConfig, View
+from .policies import PolicyConfig, TimedPolicyConfig, View, create_policy
 from .replay import ReplaySettings
 from .run_identity import REPO
 
@@ -172,8 +172,10 @@ def run_live(inv: Investigation, config: PolicyConfig, settings: ReplaySettings,
         return {"status": "INVALID_PLAN", "failure_reason": str(exc)}
     by = inv.by_id()
     memory = tools.new_memory(images)
-    policy = Policy(config, inv, capacities=settings.capacities, workers=settings.workers,
-                    per_worker=settings.per_worker_cap)
+    policy = create_policy(config, inv, settings)
+    timed = isinstance(config, TimedPolicyConfig)
+    instrumented = timed or settings.extra.get("record_artifact_timing", False)
+    wakeup = None
     status = {a: "pending" for a in by}
     started: dict[str, float] = {}
     finish: dict[str, float] = {}
@@ -209,10 +211,19 @@ def run_live(inv: Investigation, config: PolicyConfig, settings: ReplaySettings,
     def view() -> View:
         return View(now(), inv, dict(status), dict(started), dict(outcomes), list(support), settings.deadline,
                     settings.budget_cap, committed, {p: pools[p] - in_use[p] for p in pools}, free_slots(),
-                    dict(worker_inflight), settings.per_worker_cap, {a: by[a].estimate for a in by})
+                    dict(worker_inflight), settings.per_worker_cap,
+                    settings.extra.get("nominal_durations_s") or {a: by[a].estimate for a in by})
 
     def needed() -> frozenset | None:
         return inv.required(inv.worlds[support[0]]) if len(support) == 1 else None
+
+    def timed_backend(capability, call, prepared):
+        started_at = now()
+        try:
+            result = capability.run_backend(call, memory, prepared)
+        except Exception as exc:  # noqa: BLE001 - keep this attempt charged and report the exception
+            result = (None, None, f"{type(exc).__name__}: {exc}"[:300])
+        return started_at, now(), result
 
     def dispatch(aid: str, spec: bool, reason: str) -> bool:
         nonlocal committed, prevented
@@ -223,6 +234,11 @@ def run_live(inv: Investigation, config: PolicyConfig, settings: ReplaySettings,
                  and (settings.budget_cap is None or committed + a.charge <= settings.budget_cap))
         if not legal:
             prevented += 1
+            return False
+        stop = policy.protected_finish_at(aid) if timed else None
+        if stop is not None and now() >= stop:
+            prevented += 1
+            policy.invalidate("PROTECTED_START_MISSED")
             return False
         args, problem = _resolve(a, results)
         t0 = now()
@@ -238,38 +254,89 @@ def run_live(inv: Investigation, config: PolicyConfig, settings: ReplaySettings,
         speculative_launch[aid] = spec
         call = VirtualCall(f"{inv.plan_id}.{aid}.{attempts[aid]}", a.tool, args or {})
         capability = tools.capabilities[a.tool]
-        prepared = capability.prepare(call, memory) if problem is None else None
+        if instrumented:
+            try:
+                prepared = capability.prepare(call, memory) if problem is None else None
+            except Exception as exc:  # noqa: BLE001 - preparation is a recorded attempt
+                prepared = None
+                problem = f"{type(exc).__name__}: {exc}"[:300]
+        else:
+            prepared = capability.prepare(call, memory) if problem is None else None
         timeline.append({"action": aid, "tool": a.tool, "worker": a.worker, "pool": a.pool, "start": round(t0, 6),
                          "finish": None, "speculative": spec, "reason": reason, "attempt": attempts[aid],
                          "probe": a.probe, "charge": a.charge,
                          "depends_on": list(a.depends_on), "guards": [list(g) for g in a.guards]})
+        if instrumented:
+            aliases = a.arguments.get("image_ids") or [a.arguments.get("image_id")]
+            derived = any(isinstance(alias, str) and alias.startswith("$") for alias in aliases)
+            timeline[-1].update(credit_committed_s=t0, prepare_finished_s=now(), protected_available_s=stop,
+                                input_kind="derived" if derived else "original",
+                                input_count=sum(isinstance(alias, str) for alias in aliases) or None,
+                                input_pixels=settings.extra.get("input_pixels", {}).get(aliases[0])
+                                if len(aliases) == 1 and isinstance(aliases[0], str) and not derived else None)
         if problem is not None or not hasattr(prepared, "args"):
             message = problem or str(getattr(prepared, "error", "prepare failed"))
-            futures[_done_future((call, None, message))] = aid
+            result = (call, None, message)
+            futures[_done_future((None, now(), result) if instrumented else result)] = aid
             return True
         prepared_of[aid] = (call, prepared)
-        futures[pool_exec.submit(capability.run_backend, call, memory, prepared)] = aid
+        future = (pool_exec.submit(timed_backend, capability, call, prepared) if instrumented else
+                  pool_exec.submit(capability.run_backend, call, memory, prepared))
+        futures[future] = aid
+        if instrumented:
+            timeline[-1]["submitted_s"] = now()
         return True
 
     def decide() -> None:
-        nonlocal scheduler_seconds
+        nonlocal scheduler_seconds, wakeup
         if evidence_ready is not None:
+            wakeup = None
             return
-        d = policy.decide(view())
+        observed = view()
+        decision_began = observed.t
+        if timed and policy.mode == "UNINITIALIZED":
+            policy.prepare(observed, clock=now)
+            observed = view()
+        d = policy.decide(observed)
+        if instrumented:
+            decided_at = now()
+            d.trace.update(decision_started_s=decision_began, decision_finished_s=decided_at,
+                           scheduled_timer_s=wakeup, next_timer_s=d.wakeup,
+                           scheduler_seconds=decided_at - decision_began)
+        if wakeup is not None and wakeup <= observed.t:
+            d.trace["timer_wakeup_delay_s"] = observed.t - wakeup
+        wakeup = d.wakeup
         scheduler_seconds += d.trace["scheduler_seconds"]
-        executed = [aid for aid, spec, reason in d.selected if dispatch(aid, spec, reason)]
+        verified_batch = timed and policy.witness is not None
+        executed = []
+        for aid, spec, reason in d.selected:
+            if dispatch(aid, spec, reason):
+                executed.append(aid)
+            elif verified_batch:
+                if policy.witness is not None:
+                    policy.invalidate("PROTECTED_DISPATCH_REFUSED")
+                wakeup = now()
+                break
         d.trace["dispatched"] = executed
         decisions.append(d.trace)
 
-    def complete(aid: str, payload) -> None:
+    def complete(aid: str, payload, actual_finish: float | None = None) -> None:
         nonlocal support
         a = by[aid]
-        t1 = now()
+        t1 = now() if actual_finish is None else actual_finish
+        release = policy.protected_finish_at(aid) if timed else None
         finish[aid] = t1
         in_use[a.pool] -= 1
         worker_inflight[a.worker] -= 1
         entry = max(i for i, e in enumerate(timeline) if e["action"] == aid)
         timeline[entry]["finish"] = round(t1, 6)
+        if instrumented:
+            release_time = now()
+            timeline[entry].update(observable_s=release_time, resource_released_s=release_time,
+                                   protected_hold_s=max(0.0, release_time - t1))
+            if release is not None and t1 > release:
+                policy.counters["duration_envelope_violation"] += 1
+                policy.invalidate("ARTIFACT_AVAILABILITY_OVERRUN")
         if isinstance(payload, tuple):            # binding/prepare failure
             result, message = None, payload[2]
         else:
@@ -292,51 +359,123 @@ def run_live(inv: Investigation, config: PolicyConfig, settings: ReplaySettings,
             timeline[entry]["failed"] = True
             errors[aid] = message or "unsatisfied result"
             status[aid] = "pending" if attempts[aid] <= settings.retry_limit else "failed"
+            if timed:
+                policy.invalidate("RETRY_REQUIRED" if status[aid] == "pending" else "REQUIRED_EVIDENCE_UNAVAILABLE")
         if outcomes:
-            support = [i for i, w in enumerate(inv.worlds)
-                       if all(w.outcomes.get(p) == v for p, v in outcomes.items())] or support
+            compatible = [i for i, w in enumerate(inv.worlds)
+                          if all(w.outcomes.get(p) == v for p, v in outcomes.items())]
+            support = compatible if timed else compatible or support
         for sid in list(speculative_launch):
             if speculative_launch[sid] and status[sid] == "done" and sid not in adopted:
                 if all(outcomes.get(p) == v for p, v in by[sid].guards):
                     adopted.add(sid)
+                    if timed:
+                        next(e for e in reversed(timeline) if e["action"] == sid)["adopted_s"] = now()
+
+    def accept_evidence() -> None:
+        nonlocal evidence_ready
+        req = needed()
+        if evidence_ready is None and req is not None and all(
+                status[x] == "done" and (not speculative_launch.get(x) or x in adopted) for x in req):
+            evidence_ready = now()
+
+    def get_timed_result(aid, future, timeout=None):
+        try:
+            backend_start, response, payload = future.result(timeout=timeout)
+        except Exception as exc:  # noqa: BLE001
+            backend_start, response, payload = None, now(), (None, None, f"{type(exc).__name__}: {exc}"[:300])
+        if isinstance(payload, dict):
+            call, prepared = prepared_of[aid]
+            try:
+                payload = tools.capabilities[by[aid].tool].finish(call, payload, memory, prepared)
+            except Exception as exc:  # noqa: BLE001 - invalid artifact is a recorded failure
+                payload = (None, None, f"{type(exc).__name__}: {exc}"[:300])
+        ready = now()
+        entry = next(e for e in reversed(timeline) if e["action"] == aid)
+        entry.update(backend_started_s=backend_start, backend_responded_s=response, artifact_ready_s=ready,
+                     timing_censored=isinstance(payload, tuple) or getattr(payload, "ok", None) is False)
+        return ready, payload
+
+    def timed_loop(deadline_wall: float) -> None:
+        held = {}
+        events = 0
+        while (futures or held or wakeup is not None) and time.monotonic() < deadline_wall:
+            events += 1
+            if events > settings.max_events:
+                policy.invalidate("TIMER_EVENT_LIMIT")
+                break
+            elapsed = now()
+            next_release = min((policy.release_at(aid) or elapsed for aid in held), default=float("inf"))
+            next_wake = wakeup if wakeup is not None else float("inf")
+            timeout = max(0.0, min(deadline_wall - time.monotonic(), next_release - elapsed,
+                                   next_wake - elapsed, per_call_timeout))
+            if futures:
+                wait(tuple(futures), timeout=timeout, return_when=FIRST_COMPLETED)
+                for future in sorted((item for item in futures if item.done()), key=futures.__getitem__):
+                    aid = futures.pop(future)
+                    held[aid] = get_timed_result(aid, future)
+            elif timeout:
+                time.sleep(timeout)
+            for aid, (finished_at, payload) in sorted(held.items()):
+                release = policy.release_at(aid)
+                if release is None or release <= now() or isinstance(payload, tuple):
+                    complete(aid, payload, finished_at)
+                    del held[aid]
+            accept_evidence()
+            decide()
+            if evidence_ready is not None:
+                break
+        # No further purchases after readiness or the wall limit.
+        for aid, (finished_at, payload) in sorted(held.items()):
+            complete(aid, payload, finished_at)
 
     with ThreadPoolExecutor(max_workers=max(1, settings.workers)) as pool_exec:
         decide()
         deadline_wall = began + max(60.0, per_call_timeout * max(1, len(by)))
-        while futures and time.monotonic() < deadline_wall:
-            done, _ = wait(list(futures), timeout=per_call_timeout, return_when=FIRST_COMPLETED)
-            if not done:
-                break
-            for fut in sorted(done, key=lambda f: futures[f]):
-                aid = futures.pop(fut)
-                try:
-                    payload = fut.result()
-                except Exception as exc:  # noqa: BLE001
-                    payload = (None, None, f"{type(exc).__name__}: {exc}"[:300])
-                with lock:
-                    complete(aid, payload)
-            req = needed()
-            if evidence_ready is None and req is not None and all(
-                    status[x] == "done" and (not speculative_launch.get(x) or x in adopted) for x in req):
-                evidence_ready = now()
-            decide()
-            if evidence_ready is not None:
-                break
+        if timed:
+            timed_loop(deadline_wall)
+        else:
+            while futures and time.monotonic() < deadline_wall:
+                done, _ = wait(list(futures), timeout=per_call_timeout, return_when=FIRST_COMPLETED)
+                if not done:
+                    break
+                for fut in sorted(done, key=lambda f: futures[f]):
+                    aid = futures.pop(fut)
+                    with lock:
+                        if instrumented:
+                            available, payload = get_timed_result(aid, fut)
+                            complete(aid, payload, available)
+                        else:
+                            try:
+                                payload = fut.result()
+                            except Exception as exc:  # noqa: BLE001
+                                payload = (None, None, f"{type(exc).__name__}: {exc}"[:300])
+                            complete(aid, payload)
+                accept_evidence()
+                decide()
+                if evidence_ready is not None:
+                    break
         # Drain in-flight work (speculation is not cancellable on these backends): record it.
         for fut in list(futures):
             aid = futures.pop(fut)
-            try:
-                payload = fut.result(timeout=per_call_timeout)
-            except Exception as exc:  # noqa: BLE001
-                payload = (None, None, f"{type(exc).__name__}: {exc}"[:300])
-            complete(aid, payload)
+            if instrumented:
+                finished_at, payload = get_timed_result(aid, fut, timeout=per_call_timeout)
+                complete(aid, payload, finished_at)
+            else:
+                try:
+                    payload = fut.result(timeout=per_call_timeout)
+                except Exception as exc:  # noqa: BLE001
+                    payload = (None, None, f"{type(exc).__name__}: {exc}"[:300])
+                complete(aid, payload)
     drain = now()
     req = needed()
     realized = inv.worlds[support[0]].name if len(support) == 1 else None
     status_label, reason = "COMPLETED", None
     if evidence_ready is None:
         failed = [a for a in by if status[a] == "failed" and (req is None or a in req)]
-        if failed:
+        if timed and not support:
+            status_label, reason = "TOOL_ERROR", "UNSUPPORTED_OBSERVATION_OUTCOME"
+        elif failed:
             status_label, reason = "TOOL_ERROR", "; ".join(f"{a}: {errors.get(a)}" for a in failed)[:500]
         elif time.monotonic() >= began + max(60.0, per_call_timeout * max(1, len(by))):
             status_label, reason = "TIMEOUT", "live investigation exceeded its wall limit"
@@ -353,6 +492,8 @@ def run_live(inv: Investigation, config: PolicyConfig, settings: ReplaySettings,
         "status": status_label, "failure_reason": reason, "realized_world": realized,
         "measured_outcomes": dict(outcomes), "evidence_complete": evidence_ready is not None,
         "timing": {"evidence_ready_s": evidence_ready, "completion_s": completion, "drain_s": round(drain, 6),
+                   **({"clock": "monotonic seconds since investigation start",
+                       "measurement_contract": "commitment_to_artifact_ready-v1"} if instrumented else {}),
                    "scheduler_seconds": round(scheduler_seconds, 6),
                    "scheduler_time_included_in_wall_clock": True,
                    "coordination_seconds": settings.coordination_seconds,

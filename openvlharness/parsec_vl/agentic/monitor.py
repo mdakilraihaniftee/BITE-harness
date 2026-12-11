@@ -41,9 +41,14 @@ def resolve(run: str | None, latest: bool) -> Path:
 
 
 def load(run_dir: Path) -> dict:
-    doc = read_json(run_dir / "campaign_progress.json") or {}
-    age = time.time() - (run_dir / "campaign_progress.json").stat().st_mtime
-    doc["_file_age_s"] = age
+    path = run_dir / "campaign_progress.json"
+    doc = read_json(path) or {}
+    if not doc:
+        return {}
+    try:
+        doc["_file_age_s"] = time.time() - path.stat().st_mtime
+    except FileNotFoundError:
+        return {}
     return doc
 
 
@@ -55,6 +60,8 @@ def frame(run_dir: Path, color: bool) -> list[str]:
     else:
         summary = []
     doc = load(run_dir)
+    if not doc:
+        return summary or ["Awaiting campaign progress"]
     cols = shutil.get_terminal_size((120, 40)).columns
     allocations = sorted((*run_dir.glob("sporc_allocation_*.json"), *run_dir.glob("tigris_allocation_*.json")),
                          key=lambda p: p.stat().st_mtime)
@@ -86,7 +93,12 @@ def main(argv: list[str] | None = None) -> int:
             lines = frame(run_dir, color=True)
             sys.stdout.write("\x1b[H\x1b[J" + "\n".join(lines) + "\n")
             sys.stdout.flush()
-            if load(run_dir).get("finished"):
+            if (run_dir / MANIFEST).is_file():
+                completion = read_json(run_dir / "tigris_complete.json") or {}
+                audit = read_json(run_dir / "audits/run_audit.json") or {}
+                if completion and audit.get("failed") == 0:
+                    return 0
+            elif load(run_dir).get("finished"):
                 return 0
             time.sleep(a.interval)
     except KeyboardInterrupt:

@@ -25,10 +25,11 @@ import hashlib
 import math
 import random
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Any
 
 from .investigations import Investigation, PlanInvalid, validate
-from .policies import Policy, PolicyConfig, View
+from .policies import PolicyConfig, TimedPolicyConfig, View, create_policy
 
 SIGMA = 0.3
 
@@ -75,7 +76,7 @@ class ReplaySettings:
 
 
 def run(inv: Investigation, config: PolicyConfig, settings: ReplaySettings, *, world: int,
-        durations: dict[str, float]) -> dict[str, Any]:
+        durations: dict[str, float], prepared_policy=None, capture_observable: bool = False) -> dict[str, Any]:
     try:
         validate(inv)
     except PlanInvalid as exc:
@@ -83,8 +84,9 @@ def run(inv: Investigation, config: PolicyConfig, settings: ReplaySettings, *, w
     by = inv.by_id()
     realized = inv.worlds[world]
     needed = inv.required(realized)
-    policy = Policy(config, inv, capacities=settings.capacities, workers=settings.workers,
-                    per_worker=settings.per_worker_cap)
+    policy = prepared_policy if prepared_policy is not None else create_policy(config, inv, settings)
+    timed = isinstance(config, TimedPolicyConfig)
+    wakeup = None
     status = {a: "pending" for a in by}
     started: dict[str, float] = {}
     finish: dict[str, float] = {}
@@ -103,6 +105,7 @@ def run(inv: Investigation, config: PolicyConfig, settings: ReplaySettings, *, w
     events: list[tuple[float, str]] = []
     timeline: list[dict] = []
     decisions: list[dict] = []
+    observable_trace: list[dict] = []
     prevented = 0
     t = 0.0
     evidence_ready = None
@@ -116,7 +119,8 @@ def run(inv: Investigation, config: PolicyConfig, settings: ReplaySettings, *, w
     def view() -> View:
         return View(t, inv, dict(status), dict(started), dict(outcomes), list(support), settings.deadline,
                     settings.budget_cap, committed, {p: pools[p] - in_use[p] for p in pools}, free_slots(),
-                    dict(worker_inflight), settings.per_worker_cap, {a: by[a].estimate for a in by})
+                    dict(worker_inflight), settings.per_worker_cap,
+                    settings.extra.get("nominal_durations_s") or {a: by[a].estimate for a in by})
 
     def dispatch(aid: str, spec: bool, reason: str) -> bool:
         nonlocal committed, calls, prevented
@@ -139,37 +143,66 @@ def run(inv: Investigation, config: PolicyConfig, settings: ReplaySettings, *, w
         kind = "retry" if attempts[aid] > 1 else ("speculative" if spec else "necessary")
         charges[kind] += a.charge
         speculative_launch[aid] = spec
-        end = t + durations[aid]
+        duration = durations[aid]
+        # Decimal seconds supplied by the model must tie with protected timer dates.
+        end = float(Fraction(str(t)) + Fraction(str(duration))) if timed else t + duration
         finish[aid] = end
-        events.append((end, aid))
+        release = policy.release_at(aid) if timed else None
+        observable_at = max(end, release) if release is not None else end
+        events.append((observable_at, aid))
         timeline.append({"action": aid, "tool": a.tool, "worker": a.worker, "pool": a.pool, "start": round(t, 6),
                          "finish": round(end, 6), "speculative": spec, "reason": reason, "attempt": attempts[aid],
                          "probe": a.probe, "charge": a.charge,
                          "depends_on": list(a.depends_on), "guards": [list(g) for g in a.guards]})
+        if timed:
+            timeline[-1]["observable_at"] = observable_at
         return True
 
+    def observe() -> dict:
+        return {"t": t, "status": dict(status), "starts": dict(started), "attempts": dict(attempts),
+                "outcomes": dict(outcomes), "support": list(support), "adopted": sorted(adopted),
+                "committed": committed, "resources": dict(in_use), "worker_inflight": dict(worker_inflight),
+                "free_slots": free_slots(), "previous_timer": wakeup}
+
     def decide() -> None:
-        nonlocal scheduler_seconds
+        nonlocal scheduler_seconds, wakeup
         if evidence_ready is not None:
+            if capture_observable and (not observable_trace or not observable_trace[-1].get("terminal")):
+                observable_trace.append({**observe(), "terminal": True})
+            wakeup = None
             return
+        snapshot = observe() if capture_observable else None
+        previous_wakeup = wakeup
         d = policy.decide(view())
+        wakeup = d.wakeup
+        if previous_wakeup is not None and previous_wakeup <= t:
+            d.trace["timer_wakeup_delay_s"] = t - previous_wakeup
         scheduler_seconds += d.trace["scheduler_seconds"]
         executed = []
         for aid, spec, reason in d.selected:
             if dispatch(aid, spec, reason):
                 executed.append(aid)
+        if timed and len(executed) != len(d.selected) and policy.witness is not None:
+            policy.invalidate("PROTECTED_DISPATCH_REFUSED")
+            wakeup = math.nextafter(t, math.inf)
         d.trace["dispatched"] = executed
         decisions.append(d.trace)
+        if snapshot is not None:
+            observable_trace.append({**snapshot, "selected": d.selected, "dispatched": executed,
+                                     "wakeup": wakeup, "reservation": d.trace.get("reservation"),
+                                     "reservation_after": d.trace.get("reservation_after_dispatch"),
+                                     "rejections": d.trace.get("rejected"),
+                                     "mode": d.trace.get("timed_mode"), "status_code": d.trace.get("witness_status")})
 
     def evidence_complete() -> bool:
         return all(status[a] == "done" and (not speculative_launch.get(a) or a in adopted) for a in needed)
 
     decide()
     guard = 0
-    while events and guard < settings.max_events:
+    while (events or wakeup is not None) and guard < settings.max_events:
         guard += 1
         events.sort()
-        t = events[0][0]
+        t = min(events[0][0] if events else math.inf, wakeup if wakeup is not None else math.inf)
         batch = [aid for time_, aid in events if time_ == t]
         events[:] = [(time_, aid) for time_, aid in events if time_ != t]
         for aid in sorted(batch):
@@ -181,6 +214,8 @@ def run(inv: Investigation, config: PolicyConfig, settings: ReplaySettings, *, w
                 charges["failed"] += a.charge
                 last = max(i for i, e in enumerate(timeline) if e["action"] == aid)
                 timeline[last]["failed"] = True
+                if timed:
+                    policy.invalidate("RETRY_REQUIRED" if status[aid] == "pending" else "REQUIRED_EVIDENCE_UNAVAILABLE")
                 continue
             status[aid] = "done"
             if a.probe:
@@ -197,6 +232,8 @@ def run(inv: Investigation, config: PolicyConfig, settings: ReplaySettings, *, w
                         settings = _with(settings, reject_adoption=settings.reject_adoption - {aid})
                         status[aid] = "pending"
                         speculative_launch[aid] = False
+                        if timed:
+                            policy.invalidate("REQUIRED_ARTIFACT_UNAVAILABLE")
                     else:
                         adopted.add(aid)
         if evidence_ready is None and evidence_complete():
@@ -205,6 +242,8 @@ def run(inv: Investigation, config: PolicyConfig, settings: ReplaySettings, *, w
         if evidence_ready is not None and not events:
             break
     drain = max(finish.values(), default=0.0)
+    if timed:
+        drain = max(drain, t)
     if evidence_ready is None:
         unaffordable = [a for a in needed if status[a] == "pending" and settings.budget_cap is not None
                         and committed + by[a].charge > settings.budget_cap]
@@ -252,6 +291,7 @@ def run(inv: Investigation, config: PolicyConfig, settings: ReplaySettings, *, w
         "joint_success_evidence": bool(evidence_ready is not None and budget_ok and deadline_met is not False),
         "timeline": timeline,
         "decisions": decisions,
+        **({"observable_trace": observable_trace} if capture_observable else {}),
     }
 
 

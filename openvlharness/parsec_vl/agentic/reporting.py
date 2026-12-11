@@ -385,6 +385,9 @@ def profile_outputs(ctx, rows: list[dict], exp_dir: Path) -> dict:
     provenance = {}
     if hardware:
         provenance["hardware"] = hardware
+        from .run_identity import file_sha256
+
+        provenance["tool_profile_sha256"] = file_sha256(exp_dir / "tool_profile.json")
         if hardware.get("cluster") == "tigris":
             provenance["allocation"] = {"node": socket.gethostname(), "job_id": os.environ.get("SLURM_JOB_ID")}
     atomic_write_json(exp_dir / "duration_estimates.json",

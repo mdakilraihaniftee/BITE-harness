@@ -45,8 +45,8 @@ TIGRIS_DEPLOYMENT = "tigris_gh200_colocated"
 def compare_profiles(paths: list[Path]) -> dict:
     from .reporting import REPLICA_TOLERANCE
 
-    if len(paths) not in (2, 4):
-        raise ValueError("Compare two or four full TIGRIS E0 profiles")
+    if len(paths) < 2:
+        raise ValueError("Compare at least two full TIGRIS E0 profiles")
     profiles = [read_json(path) or {} for path in paths]
     hardware = profiles[0].get("hardware") or {}
     if hardware.get("cluster") != "tigris" or hardware.get("deployment") != TIGRIS_DEPLOYMENT:
@@ -75,8 +75,8 @@ def compare_profiles(paths: list[Path]) -> dict:
 
 def allocate(jobs, count: int) -> dict[str, int]:
     """Keep matched groups and identical reusable configurations together, then balance their size."""
-    if count not in (1, 2, 4):
-        raise ValueError("Supported shard counts are 1, 2 and 4")
+    if type(count) is not int or count < 1:
+        raise ValueError("Shard count must be a positive integer")
     parents: dict[str, str] = {}
     fingerprints: dict[str, str] = {}
 
@@ -156,7 +156,7 @@ def prepare(ctx, selected, args) -> None:
     from . import suite as S
     from .launch import profile_problems
 
-    if not (args.shard_count and args.protocol_freeze and args.estimates_profile and args.execute
+    if not (args.shard_count and args.shard_count > 0 and args.protocol_freeze and args.estimates_profile and args.execute
             and ctx.mode == "full" and ctx.split == "test" and "E00" not in selected):
         raise RuntimeError("Preparing independent execution requires an approved full campaign and frozen E0")
     if issues := profile_problems(Path(args.estimates_profile), ctx.deployment):
@@ -412,6 +412,7 @@ def invocation(run: Path, action: str, index: int | None = None) -> list[str]:
 def status_lines(run: Path) -> list[str]:
     doc = manifest(run)
     lines = []
+    worker_states = []
     for idx in range(doc["count"]):
         record = read_json(run / "dispatch" / f"worker-{idx}.json") or {}
         submitted = read_json(run / "dispatch" / f"submission-{idx}.json") or {}
@@ -420,26 +421,40 @@ def status_lines(run: Path) -> list[str]:
                       "completed": record.get("completed", 0)}
         total = sum(shard == idx for shard in doc["assignment"].values())
         job_id = record.get("job_id", "UNKNOWN")
-        state = record.get("state", "UNSUBMITTED")
+        state = record.get("state", "MISSING")
         estimated_start = "UNKNOWN"
         allocation = read_json(run / "dispatch" / f"allocation-{idx}.json") or {}
-        if job_id.isdecimal():
+        if str(job_id).isdecimal():
+            job_id = str(job_id)
             try:
                 result = subprocess.run(["squeue", "--noheader", "--jobs", job_id, "--format", "%T|%S"],
                                         capture_output=True, text=True, timeout=5, check=False)
                 if result.returncode == 0 and "|" in result.stdout:
                     state, start = (field.strip() for field in result.stdout.strip().split("|", 1))
+                    if state == "RUNNING" and not allocation and record.get("state") != "RUNNING":
+                        state = "INITIALIZING"
                     if state == "PENDING" and start.upper() not in ("", "N/A", "UNKNOWN", "NONE"):
                         estimated_start = start
             except (OSError, subprocess.TimeoutExpired):
                 pass
+        worker_states.append(state)
         lines.append(f"shard={idx} job={job_id} state={state} estimated_start={estimated_start} "
               f"completed={record.get('completed', 0)}/{total} "
               f"rate_per_min={record.get('attempts_per_min') or 'UNKNOWN'} "
               f"runtime_eta_s={record.get('eta_seconds') if record.get('eta_seconds') is not None else 'UNKNOWN'} "
               f"infrastructure_attempts={record.get('infra_attempts', 0)} experiment={record.get('experiment', '-')} "
               f"services={record.get('service_health', 'UNKNOWN')} telemetry={allocation.get('telemetry_path', '-')}")
-    return lines
+    merged = read_json(run / "tigris_complete.json") or {}
+    audit = read_json(run / "audits/run_audit.json") or {}
+    if merged.get("manifest") == doc["fingerprint"]:
+        state = "COMPLETED" if audit.get("failed") == 0 else "AWAITING_STRICT_AUDIT"
+    elif worker_states and all(state == "COMPLETED" for state in worker_states):
+        state = "AWAITING_MERGE"
+    elif any(state == "FAILED" for state in worker_states):
+        state = "FAILED"
+    else:
+        state = "IN_PROGRESS"
+    return [f"campaign={run.name} state={state}", *lines]
 
 
 def main(argv=None) -> int:

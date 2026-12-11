@@ -46,6 +46,12 @@ def common_parser(description: str, *, master: bool = False, default_mode: str =
     p.add_argument("--estimates-profile",
                    help="frozen E0 duration_estimates.json from a development profiling run; consumed by every "
                         "scheduler and deadline (required by physical FIXED_PLAN_LIVE experiments)")
+    p.add_argument("--record-artifact-timing", action="store_true", help="record calibration-grade fixed-plan timestamps")
+    p.add_argument("--b8-inventory", type=Path, help="frozen B8 physical inventory")
+    p.add_argument("--b8-shard", type=int, help="independent worker index in the frozen B8 inventory")
+    p.add_argument("--duration-profile", type=Path, help="hardware-bound B8 empirical duration profile")
+    p.add_argument("--duration-regime", choices=("warm_sequential", "warm_fixed_plan"), default="warm_fixed_plan")
+    p.add_argument("--duration-vector", choices=("nominal", "conservative"), default="nominal")
     p.add_argument("--plans", help="directory of frozen plan JSON files with index.json (exp02_generate_plans.py or a "
                                    "frozen diagnostic set); replaces the generated conditional population")
     p.add_argument("--agent-plans", help="(E01F) frozen agent-plan manifest directory written by "
@@ -71,7 +77,7 @@ def common_parser(description: str, *, master: bool = False, default_mode: str =
         p.add_argument("--experiments", help="comma-separated subset, e.g. E01,E02")
         p.add_argument("--skip-experiments", help="comma-separated experiments to skip")
         p.add_argument("--dispatch", choices=("prepare", "worker", "cpu", "merge"))
-        p.add_argument("--shard-count", type=int, choices=(1, 2, 4))
+        p.add_argument("--shard-count", type=int)
         p.add_argument("--shard-index", type=int)
         p.add_argument("--protocol-freeze", type=Path)
         p.add_argument("--comparability", type=Path)
