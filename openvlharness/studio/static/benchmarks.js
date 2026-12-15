@@ -172,7 +172,13 @@
     const host = $("#bench-examples"); host.replaceChildren();
     const result = B.examples;
     if (!result?.in_suite) {
-      host.append(el("p", "muted", "This dataset is not part of the frozen benchmark suite. Use “Dataset tasks” below to preview any prepared row."));
+      const form = el("form", "bench-pager");
+      const label = el("label", "", "Local example row ");
+      const row = el("input"); row.type = "number"; row.required = true; row.min = "0"; row.value = String(B.row ?? 0);
+      const open = el("button", "quiet", "Preview example"); open.type = "submit";
+      label.append(row); form.append(label, open);
+      form.addEventListener("submit", (event) => { event.preventDefault(); previewExample(row.valueAsNumber); });
+      host.append(form);
       return;
     }
     const facts = [result.selection_rule, `seed ${result.selection_seed}`];
@@ -228,6 +234,8 @@
   function renderPreview(result) {
     const host = $("#bench-preview"); host.replaceChildren();
     const task = result.task; const example = B.examples?.examples.find((e) => e.row_position === task.row_position);
+    const rowPicker = $("#bench-examples input[type=number]");
+    if (rowPicker && Number.isSafeInteger(result.rows)) rowPicker.max = String(result.rows - 1);
     host.append(el("h4", "", `${task.display_name || task.dataset} · official sample ${task.dataset_index}`));
     const facts = el("dl", "bench-facts");
     for (const [k, v] of [["Local row position", task.row_position], ["Task category", TYPE_TEXT[task.task_type] || task.task_type],

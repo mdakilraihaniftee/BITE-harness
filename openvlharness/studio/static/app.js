@@ -35,8 +35,8 @@ const SCOPE_TEXT = {
   run: ["Run topology", ""],
 };
 
-const terminalStates = new Set(["COMPLETED", "FAILED", "CANCELLED", "BUDGET_EXHAUSTED"]);
-const hiddenKeys = new Set(["thinking", "chain_of_thought", "internal_reasoning", "hidden_reasoning"]);
+const terminalStates = new Set(["COMPLETED", "FAILED", "CANCELLED", "BUDGET_EXHAUSTED", "TIMED_OUT"]);
+const hiddenKeys = new Set(["thinking", "chain_of_thought", "internal_reasoning", "hidden_reasoning", "reasoning", "reasoning_content"]);
 const PREFS_KEY = "studio.graph";
 
 function el(tag, className, text) {
@@ -56,13 +56,16 @@ function safeValue(value, depth = 0, full = false) {
     }
     return result;
   }
-  if (!full && typeof value === "string" && value.length > 5000) return `${value.slice(0, 5000)}…`;
+  if (typeof value === "string") {
+    const visible = value.replace(/<(thinking|reasoning|analysis|think)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, "");
+    return !full && visible.length > 5000 ? `${visible.slice(0, 5000)}…` : visible;
+  }
   return value;
 }
 
 function pretty(value, limit = 1600) {
   let output;
-  try { output = typeof value === "string" ? value : JSON.stringify(safeValue(value, 0, limit === Infinity), null, 2); }
+  try { output = typeof value === "string" ? safeValue(value, 0, true) : JSON.stringify(safeValue(value, 0, limit === Infinity), null, 2); }
   catch { output = String(value); }
   return output.length > limit ? `${output.slice(0, limit)}…` : output;
 }
@@ -188,7 +191,8 @@ async function connect(credential = "") {
   state.connected = false;
   setConnection("Connecting", "idle");
   try {
-    await refreshRunList();
+    if (window.StudioCampaign.mode) await api("/api/session");
+    else await refreshRunList();
   } catch (error) {
     if (generation !== state.connectGeneration) return;
     state.token = "";
@@ -208,6 +212,8 @@ async function connect(credential = "") {
   state.connected = true;
   try { state.evaluatorAccess = (await (await api("/api/session", {evaluator: true})).json()).evaluator; } catch { state.evaluatorAccess = false; }
   rememberSession();
+  window.StudioCampaign.connected();
+  if (window.StudioCampaign.mode) return;
   await loadConfiguredArchitecture();
   if ($("#bench-explorer")?.open) window.StudioBenchmarks.loadCatalog();
   window.StudioDemos.load();
@@ -471,6 +477,7 @@ function renderNow() {
   const selected = state.selectedEventId && isVisible(state.selectedEventId) ? state.eventIndex.get(state.selectedEventId) : null;
   renderDetails(selected); renderEvidence(evidenceSelection(selected) || latestEvidenceEvent());
   window.StudioBenchmarks.renderRun();
+  window.StudioCampaign.live(state.runId, visibleEvents(), state.live, terminalStates.has(state.snapshot?.state?.status));
   flushPulses();
 }
 
@@ -1019,13 +1026,22 @@ function toggleReplay() {
   if (state.playing) return stopReplay();
   if (state.live || state.replayIndex >= state.events.length) { state.live = false; state.replayIndex = 0; }
   state.playing = true; renderReplay();
+  const schedule = () => {
+    const index = state.replayIndex;
+    const previous = Date.parse(state.events[index - 1]?.timestamp || state.events[0]?.timestamp);
+    const next = Date.parse(state.events[index]?.timestamp);
+    const speed = Number($("#replay-speed").value);
+    const interval = Number.isFinite(next - previous) ? Math.max(0, next - previous) / speed : 0;
+    // Browsers coerce timeouts to signed 32-bit integers.
+    state.timer = window.setTimeout(tick, Math.min(interval, 2147483647));
+  };
   const tick = () => {
     if (!state.playing) return;
     setReplayIndex(state.replayIndex + 1, {keepPlaying: true});
     if (state.replayIndex >= state.events.length) { stopReplay(); goLive(); return; }
-    state.timer = window.setTimeout(tick, Number($("#replay-speed").value));
+    schedule();
   };
-  state.timer = window.setTimeout(tick, Number($("#replay-speed").value));
+  schedule();
 }
 
 function stopReplay() { state.playing = false; if (state.timer) window.clearTimeout(state.timer); state.timer = null; renderReplay(); }
@@ -2366,13 +2382,14 @@ $("#replay-prev").addEventListener("click", () => setReplayIndex(visibleCount() 
 $("#replay-next").addEventListener("click", () => setReplayIndex(visibleCount() + 1));
 $("#replay-play").addEventListener("click", toggleReplay);
 $("#go-live").addEventListener("click", goLive);
-document.addEventListener("keydown", (event) => { if (["INPUT", "SELECT", "BUTTON", "SUMMARY"].includes(event.target.tagName) || event.target.closest?.(".node, .group-toggle")) return; if (event.key === "ArrowLeft") setReplayIndex(visibleCount() - 1); if (event.key === "ArrowRight") setReplayIndex(visibleCount() + 1); if (event.key === " ") { event.preventDefault(); toggleReplay(); } });
+document.addEventListener("keydown", (event) => { if (window.StudioCampaign.mode || ["INPUT", "SELECT", "BUTTON", "SUMMARY"].includes(event.target.tagName) || event.target.closest?.(".node, .group-toggle")) return; if (event.key === "ArrowLeft") setReplayIndex(visibleCount() - 1); if (event.key === "ArrowRight") setReplayIndex(visibleCount() + 1); if (event.key === " ") { event.preventDefault(); toggleReplay(); } });
 window.addEventListener("beforeunload", () => { stopStream(); releaseArtifactUrls(); });
 window.setInterval(updateElapsed, 1000);
 setupTheme();
 setupGraph();
 setupPlanner();
 window.StudioBenchmarks.setup();
+window.StudioCampaign.setup();
 bootstrapFragment();
 // Opening another Studio link in an already-open tab changes only the #fragment (no page
 // load), so react to it: a new ticket, token, or run in the fragment is applied here.
@@ -2383,7 +2400,7 @@ window.addEventListener("hashchange", () => {
 });
 // New runs appear in the run menu on their own while this page is open and signed in.
 window.setInterval(() => {
-  if (state.connected && !document.hidden) {
+  if (state.connected && !document.hidden && !window.StudioCampaign.mode) {
     refreshRunList().then(() => {
       if (!state.runId && !state.pendingRun && state.runs.length) loadRun(state.runs[0].run_id);
     }).catch(() => { /* transient */ });

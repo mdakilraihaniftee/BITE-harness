@@ -119,8 +119,8 @@ function check(name, condition, detail = "") { checks.push({name, ok: Boolean(co
 // Responses the negative scenarios provoke on purpose (rejected token, reused
 // launch link, old backend without /api/info). Anything else is a failure.
 const EXPECTED = [/status of 401 .*\/api\/runs$/, /status of 401 .*\/api\/launch-tickets\/redeem$/, /status of 404 .*:\d+\/api\/info$/];
-async function finish(reportName) {
-  const unexpected = problems.filter((item) => !EXPECTED.some((pattern) => pattern.test(item.trim())));
+async function finish(reportName, extraExpected = []) {
+  const unexpected = problems.filter((item) => ![...EXPECTED, ...extraExpected].some((pattern) => pattern.test(item.trim())));
   check("no unexpected console errors or exceptions", unexpected.length === 0, unexpected.slice(0, 5).join(" | "));
   writeFileSync(join(OUT, reportName), `${JSON.stringify({checks, problems}, null, 2)}\n`);
   socket.close(); chrome.kill("SIGTERM");
@@ -129,6 +129,16 @@ async function finish(reportName) {
   const failed = checks.filter((item) => !item.ok);
   console.log(`${checks.length - failed.length}/${checks.length} browser checks passed`);
   process.exit(failed.length ? 1 : 0);
+}
+
+if (args.campaign === "yes") {
+  const {campaignChecks} = await import("./studio_campaign_browser.mjs");
+  try {
+    await campaignChecks({base: BASE, token: TOKEN, send, evaluate, open, screenshot: shot, waitFor, check, finish});
+  } catch (error) {
+    check("campaign interaction suite completed", false, error.message);
+    await finish("browser-campaign-checks.json");
+  }
 }
 
 if (args["live-run"]) {

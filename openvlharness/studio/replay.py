@@ -53,21 +53,25 @@ def normalize_event(event: dict[str, Any]) -> dict[str, Any]:
     if event.get("schema_version") == "studio.event.v1":
         return event
     event_type = str(event.get("event_type", "UNKNOWN"))
+    try:
+        sequence = int(event["sequence"])
+    except (TypeError, ValueError, KeyError):
+        raise ValueError("Event sequence is unavailable") from None
     return {
         "schema_version": "studio.event.v1",
         "run_id": str(event.get("run_id", "unknown")),
         "task_id": str(event.get("task_id", "unknown")),
         "agent_id": str(event.get("agent_id", "unknown")),
         "event_id": str(event.get("event_id", f"legacy_{event.get('sequence', 0)}")),
-        "sequence": int(event.get("sequence", 0)),
+        "sequence": sequence,
         "timestamp": str(event.get("timestamp", "")),
         "event_type": event_type,
-        "parent_event_id": None,
-        "causal_refs": [],
-        "tool_name": None,
-        "status": "completed",
-        "summary": event_type.replace("_", " ").capitalize(),
-        "artifact_refs": [],
+        "parent_event_id": event.get("parent_event_id"),
+        "causal_refs": event.get("causal_refs") or [],
+        "tool_name": event.get("tool_name"),
+        "status": event.get("status", "unknown"),
+        "summary": event.get("summary") or event_type.replace("_", " ").capitalize(),
+        "artifact_refs": event.get("artifact_refs") or [],
         "payload": event.get("payload")
         if isinstance(event.get("payload"), dict)
         else {},
@@ -227,7 +231,12 @@ class RunEventCache:
                 continue
             if not isinstance(value, dict):
                 continue
-            event = normalize_event(value)
+            try:
+                event = normalize_event(value)
+                if type(event.get("sequence")) is not int or not isinstance(event.get("event_id"), str):
+                    continue
+            except ValueError:
+                continue
             if event["event_id"] in self.ids:
                 continue
             self.ids.add(event["event_id"])

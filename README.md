@@ -12,6 +12,8 @@ timeline, plans, resources and answers live or in replay.
 **[Project report](docs/REPORT.md)** · **[Model configuration](docs/models.md)** ·
 **[Reference measurements](results/reference/manifest.json)**
 
+**[Investigation Studio and BICAS-VL campaign replay](docs/INVESTIGATION_STUDIO.md)**
+
 ![Investigation Studio](docs/images/overview.png)
 
 ## Quick start: CPU-only demonstration

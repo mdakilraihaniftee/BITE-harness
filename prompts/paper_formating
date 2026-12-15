@@ -1,0 +1,271 @@
+# Task: Assemble the Complete BICAS-VL Manuscript in the Overleaf LaTeX Template
+
+Work inside the existing independent Overleaf repository:
+
+`/home/ai5377/BITE-harness/icaps_27`
+
+The main LaTeX document is:
+
+`/home/ai5377/BITE-harness/icaps_27/AnonymousSubmission2027.tex`
+
+This file currently contains the official AAAI 2027 anonymous submission template with demonstration content. All our actual paper sections have already been written separately inside:
+
+`/home/ai5377/BITE-harness/icaps_27/Sections/`
+
+Your task is strictly manuscript assembly, integration, and LaTeX compilation. Do not rewrite the research content or make unnecessary scientific or editorial changes.
+
+## 1. Inspect the existing manuscript files
+
+First, inspect:
+
+- `AnonymousSubmission2027.tex`
+- All existing `.tex` files inside `Sections/`
+- All bibliography `.bib` files
+- All figures inside `Figures/`
+- The existing `aaai2027.sty` and `aaai2027.bst` files
+- Existing mathematical environments, custom commands, labels, citations, and cross-references
+
+Identify the actual filenames rather than assuming them.
+
+Determine whether each section file already contains its own section heading, abstract environment, or other LaTeX structural commands. Avoid duplicating these commands.
+
+## 2. Preserve the official LaTeX template
+
+Retain the official AAAI 2027 submission format, including:
+
+- `\documentclass[letterpaper]{article}`
+- `\usepackage[submission]{aaai2027}`
+- Required packages and formatting commands
+- Official bibliography style
+- Existing mathematical packages and theorem environments
+- Required PDF template metadata
+- Anonymous submission mode
+
+Do not modify the official style or bibliography style files.
+
+Do not change margins, fonts, font sizes, column widths, or line spacing to manipulate the page limit.
+
+Do not introduce prohibited LaTeX packages or formatting commands.
+
+## 3. Replace the demonstration title and author information
+
+Use our registered paper title:
+
+```latex
+\title{BICAS-VL: Budgeted Information-Aware Conditional Action Scheduling for Vision-Language Agents}
+
+\author{Anonymous Submission}
+\affiliations{}
+```
+
+Remove all demonstration author names, affiliations, acknowledgments, email addresses, example titles, and unused author examples.
+
+Maintain complete submission anonymity.
+
+## 4. Assemble the main paper
+
+Remove the demonstration document content after `\begin{document}` and replace it with our existing manuscript sections.
+
+Use the following exact scientific order:
+
+1. Title
+2. Abstract
+3. Introduction
+4. Problem Statement
+5. Methodology
+6. Results and Discussion
+7. Conclusion and Future Work
+8. References
+
+Use the existing section files through `\input{...}` for the editable Overleaf working manuscript.
+
+The intended structure is approximately:
+
+```latex
+\begin{document}
+
+\maketitle
+
+\input{Sections/abstract}
+
+\input{Sections/introduction}
+
+\input{Sections/problem_statement}
+
+\input{Sections/methodology}
+
+\input{Sections/result_discussion}
+
+\input{Sections/conclusion}
+
+\bibliographystyle{aaai2027}
+\bibliography{references}
+
+% Supplementary material follows.
+
+\end{document}
+```
+
+This is an illustrative structure. Replace these paths with the actual filenames found in the repository.
+
+If the abstract file contains only the abstract text, wrap its input in the `abstract` environment. If it already contains that environment, do not add another one.
+
+Do not add duplicate section headings if the included files already define them.
+
+The official template requires a single consolidated source file for final publication. Therefore, retain the modular Overleaf structure for editing and, if needed for submission, generate a separate flattened source without altering the original section files.
+
+## 5. Assemble the supplementary material
+
+The supplementary material must begin on a fresh page after the main paper references in the combined working manuscript.
+
+The supplementary material must contain the following sections in this exact order:
+
+1. Theoretical Justification
+2. Supplementary Experimental Results
+
+The intended structure is:
+
+```latex
+% End of main paper references.
+
+\clearpage
+\appendix
+
+% Supplementary Material
+
+\input{Sections/theoretical_justification}
+
+\input{Sections/supplementary_result}
+
+\end{document}
+```
+
+Use the actual filenames found in `Sections/`.
+
+Add a clear, appropriately formatted Supplementary Material heading without unnecessarily consuming an entire title page.
+
+Ensure that appendix sections, subsections, theorem numbers, equations, figures, and tables are organized consistently.
+
+The page break is intended for the combined working manuscript. The AAAI template prohibits manual page breaks in the final publication version, so verify the ICAPS submission requirements and prepare a separate supplementary PDF if required.
+
+## 6. Integrate the bibliography correctly
+
+Inspect all existing bibliography files and identify which ones contain our actual research references.
+
+Ensure that:
+
+- All citations used throughout the main paper and supplementary material resolve correctly.
+- The official `aaai2027` bibliography style is used.
+- Demonstration references are removed from the rendered manuscript.
+- No duplicate bibliography entries are introduced.
+- No citation keys are renamed unnecessarily.
+- References cited only in the supplementary material are handled correctly.
+- The bibliography appears immediately after the conclusion in the combined working manuscript.
+
+Do not invent references or silently replace existing research citations.
+
+## 7. Integrate all figures and tables
+
+Use the existing figures stored inside:
+
+`/home/ai5377/BITE-harness/icaps_27/Figures/`
+
+Check that every `\includegraphics` command resolves correctly when compiling from the repository root.
+
+Correct figure paths only where necessary.
+
+Ensure that all figures and tables:
+
+- Appear in the appropriate main or supplementary section.
+- Fit within the official column or page width.
+- Have readable labels, captions, and units.
+- Have unique LaTeX labels.
+- Are referenced correctly in the text.
+- Do not overlap surrounding content or exceed the margins.
+
+Do not regenerate experimental results or modify figure data.
+
+## 8. Resolve all cross-references and mathematical environments
+
+Inspect all existing:
+
+```latex
+\label{...}
+\ref{...}
+\eqref{...}
+\cite{...}
+\citep{...}
+\citet{...}
+```
+
+Ensure that references between the main methodology and supplementary theoretical justification resolve correctly.
+
+Pay particular attention to references involving:
+
+- Problem formulation
+- Information-aware acquisition characterization
+- Resource-conditioned acquisition reasoning
+- Verified conditional scheduling
+- Information-protected elastic execution
+- Theoretical proofs and propositions
+- Main experimental results
+- Supplementary experimental results
+
+Preserve the existing mathematical notation and theorem environments.
+
+Do not modify mathematical claims or proof content merely to resolve formatting issues.
+
+## 9. Compile and validate the complete manuscript
+
+Compile `AnonymousSubmission2027.tex` using the existing LaTeX environment, preferably with `latexmk` or the necessary PDFLaTeX and BibTeX compilation sequence.
+
+Ensure that the final compilation has:
+
+- Zero LaTeX compilation errors.
+- Zero undefined citations.
+- Zero undefined cross-references.
+- Zero missing figures.
+- Zero duplicate-label conflicts.
+- No serious layout or margin violations.
+- No remaining demonstration content.
+- No identifying author information.
+
+The main paper is an ICAPS 2027 short paper with a maximum of four pages of scientific content, excluding references.
+
+Measure the actual main-paper page count separately from the bibliography and supplementary material.
+
+If the main paper exceeds four pages, report the overflow and identify which sections contribute to it. Do not automatically delete scientific content, shorten sections, or manipulate formatting.
+
+Also provide a main-paper-only compilation option so that we can independently check the submission page limit without the supplementary material.
+
+## 10. Strict scope restrictions
+
+This is a manuscript assembly task only.
+
+Do not:
+
+- Rewrite the abstract, introduction, problem statement, methodology, results, conclusion, or supplementary sections.
+- Change experimental numbers or scientific claims.
+- Run new experiments.
+- Modify scheduling algorithms or research implementation code.
+- Modify frozen experimental records.
+- Modify the official AAAI style files.
+- Delete original section files.
+- Commit or push changes without my approval.
+- Modify the parent BITE-harness repository.
+
+Only make the integration and compilation corrections necessary to assemble the existing manuscript successfully.
+
+## 11. Final deliverables
+
+Provide:
+
+1. Updated `AnonymousSubmission2027.tex`.
+2. Successfully compiled complete manuscript PDF.
+3. A main-paper-only compilation option.
+4. A separate supplementary PDF or compilation option if required for submission.
+5. A concise report listing modified files, resolved compilation issues, remaining warnings, and page counts.
+
+Before finishing, verify that all modifications remain inside the independent `icaps_27` repository.
+
+The final document should be a clean, fully assembled, anonymous BICAS-VL manuscript containing all our previously written scientific content in the correct order.

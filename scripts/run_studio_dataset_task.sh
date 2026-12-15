@@ -25,6 +25,29 @@ flag() {
 }
 
 OUTPUT="${STUDIO_RUNS_DIR:-outputs/multi_agent}"
+# The campaign adapter enters the isolated native source tree in its child process.
+case "${1:-}" in
+    --bicas-vl|--autonomous-method)
+        METHOD=B9
+        if [[ "$1" == "--autonomous-method" ]]; then
+            METHOD="${2:?Provide a method after --autonomous-method}"
+            shift
+        fi
+        shift
+        native=(python scripts/run_studio_bicas_task.py "$DATASET" "$ROW" "$RUN_ID" --runs-dir "$OUTPUT")
+        native+=("$@" --method "$METHOD")
+        case "$METHOD" in
+            B3|B7|B8|B9|B9-EarlyCommit) ;;
+            *) exec "${native[@]}" ;;
+        esac
+        for arg in "$@"; do
+            case "$arg" in
+                --inspect-only|--help|-h) exec "${native[@]}" ;;
+            esac
+        done
+        exec python scripts/run_with_live_studio.py --run-id "$RUN_ID" --runs-dir "$OUTPUT" -- "${native[@]}"
+        ;;
+esac
 options=(
     --dataset "$DATASET" --row "$ROW" --num-agents "${STUDIO_NUM_AGENTS:-2}"
     --mode "${STUDIO_EXECUTION_MODE:-concurrent}"

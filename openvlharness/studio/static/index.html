@@ -7,6 +7,7 @@
   <title>Investigation Studio</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/campaign.css">
   <script src="/static/theme.js"></script>
 </head>
 <body>
@@ -16,6 +17,8 @@
       <div><strong>Investigation Studio</strong><small>OpenVLHarness</small></div>
     </div>
     <div class="connection-controls">
+      <a id="bc-link" class="bc-nav" href="/?studio=campaign" hidden>BICAS-VL evidence</a>
+      <a id="bc-home" class="bc-nav" href="/" hidden>Run workspace</a>
       <label><span class="sr-only">Select run</span><select id="run-select" disabled><option>Select a run</option></select></label>
       <div id="view-switch" class="segmented view-switch hidden" role="radiogroup" aria-label="Presentation or technical view">
         <button type="button" role="radio" data-view="advisor" aria-checked="true" title="Simplified research presentation">Advisor View</button>
@@ -33,6 +36,75 @@
   <main>
     <!-- Connection and link problems are shown here, never only inside a collapsed section. -->
     <div id="app-notice" class="graph-notice app-notice hidden" role="status" aria-live="polite"></div>
+
+    <section id="bc-archive" hidden aria-label="BICAS-VL campaign evidence">
+      <div class="panel bc-catalog">
+        <div class="panel-heading"><h1>BICAS-VL campaign evidence</h1></div>
+        <form id="bc-filters" class="bc-filters">
+          <label>Evaluation setting<select id="bc-population" disabled></select></label>
+          <label>Benchmark<select id="bc-dataset"><option value="">All benchmarks</option></select></label>
+          <label>Method<select id="bc-method"><option value="">All policies</option></select></label>
+          <label>Question or record ID<input id="bc-search" type="search" maxlength="160"></label>
+          <button type="submit">Find records</button>
+          <label class="bc-check"><input id="bc-featured" type="checkbox"> Qualitative cases</label>
+        </form>
+        <div id="bc-records" class="bc-records"></div>
+        <div class="bc-tools bc-pagination">
+          <button type="button" id="bc-prev-page" disabled>Previous page</button>
+          <span id="bc-catalog-status" class="muted" role="status">Connect to browse the campaign evidence.</span>
+          <button type="button" id="bc-next-page" disabled>Next page</button>
+        </div>
+      </div>
+      <section id="bc-workspace" class="panel bc-workspace" hidden>
+        <p id="bc-record-status" role="status"></p>
+        <div id="bc-record-body" hidden>
+          <header class="bc-question">
+            <p id="bc-record-context" class="muted"></p>
+            <h2 id="bc-record-name"></h2>
+            <p id="bc-question"></p>
+            <ul id="bc-choices"></ul>
+            <p id="bc-activation" class="muted"></p>
+            <label id="bc-episode-label" hidden>Scheduler episode <select id="bc-episode"></select></label>
+          </header>
+          <nav id="bc-tabs" class="bc-tools bc-tabs" aria-label="Campaign investigation views">
+            <button type="button" data-tab="schedule" aria-pressed="true">Timeline</button>
+            <button type="button" data-tab="plan" aria-pressed="false">Conditional plan</button>
+            <button type="button" data-tab="trajectory" aria-pressed="false">Agent trajectory</button>
+            <button type="button" data-tab="evidence" aria-pressed="false">Visual evidence</button>
+            <button type="button" data-tab="budget" aria-pressed="false">Budget and resources</button>
+            <button type="button" data-tab="verification" aria-pressed="false">Verification</button>
+            <button type="button" data-tab="compare" aria-pressed="false">Matched comparison</button>
+          </nav>
+          <section id="bc-replay" class="bc-replay" aria-label="Scheduling replay" hidden>
+            <div class="bc-tools">
+              <button type="button" id="bc-previous" aria-label="Previous scheduling event">‹</button>
+              <button type="button" id="bc-play" class="primary">Play</button>
+              <button type="button" id="bc-next" aria-label="Next scheduling event">›</button>
+              <label>Speed <select id="bc-speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
+              <input type="range" id="bc-scrub" aria-label="Scheduling replay position">
+              <span id="bc-clock" class="muted" role="status"></span>
+            </div>
+            <label>Go to scheduling event<select id="bc-event-list"></select></label>
+          </section>
+          <section id="bc-panel" class="bc-panel" aria-label="Selected campaign view"></section>
+          <section class="bc-outcome" aria-label="Final result">
+            <h3>Final result</h3>
+            <div id="bc-outcome"></div>
+          </section>
+          <div class="bc-tools bc-export">
+            <button type="button" id="bc-export-start">Set export start</button>
+            <button type="button" id="bc-export">Export selected evidence JSON</button>
+          </div>
+          <div id="bc-source"></div>
+        </div>
+      </section>
+    </section>
+    <dialog id="bc-image-dialog" aria-labelledby="bc-image-title">
+      <div class="bc-tools"><h3 id="bc-image-title"></h3><label>Zoom <input type="range" id="bc-image-zoom" min="50" max="300" value="100"></label>
+        <a id="bc-save-image" download>Save image</a>
+        <button type="button" id="bc-close-image">Close</button></div>
+      <div class="bc-image-full"><img id="bc-image-full" alt=""></div>
+    </dialog>
 
     <section id="advisor-view" class="advisor-view hidden" aria-label="Advisor View"></section>
 
@@ -156,6 +228,10 @@
     <details class="panel parsec-panel" id="parsec-panel" open>
       <summary class="panel-heading"><div><p class="eyebrow">PARSEC-VL</p><h2 id="parsec-title">Parallel execution</h2></div><span id="parsec-meta" class="muted"></span></summary>
       <div id="parsec-view" class="parsec-view"><p class="pv-empty">Select a run.</p></div>
+    </details>
+    <details class="panel parsec-panel" id="bc-live" hidden open>
+      <summary class="panel-heading"><h2>Verified scheduling episodes</h2></summary>
+      <div class="bc-panel" id="bc-live-body"></div>
     </details>
 
     <section class="workspace">
@@ -367,7 +443,7 @@
     <button id="replay-play" class="primary" title="Play or pause" aria-label="Play replay">▶</button>
     <button id="replay-next" title="Next event" aria-label="Next event">▶</button>
     <input id="replay-slider" type="range" min="0" max="0" value="0" aria-label="Replay position">
-    <label class="speed"><span>Speed</span><select id="replay-speed"><option value="1200">0.5×</option><option value="650" selected>1×</option><option value="300">2×</option><option value="120">4×</option></select></label>
+    <label class="speed"><span>Speed</span><select id="replay-speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
     <button id="go-live" class="quiet">Go live</button>
   </footer>
 
@@ -385,6 +461,8 @@
   <script src="/static/demos.js" defer></script>
   <script src="/static/advisor-flow.js" defer></script>
   <script src="/static/advisor.js" defer></script>
+  <script src="/static/campaign-state.js" defer></script>
+  <script src="/static/campaign.js" defer></script>
   <script src="/static/app.js" defer></script>
 </body>
 </html>

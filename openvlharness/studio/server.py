@@ -13,7 +13,7 @@ import socket
 import sys
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -45,6 +45,7 @@ def create_app(
     reference_dir: str | Path | None = None,
     dataset_loader=None,
     experiments_dir: str | Path | None = None,
+    campaign_dir: str | Path | None = None,
 ) -> FastAPI:
     root = Path(runs_directory).resolve()
     # Recorded PARSEC-VL benchmark summaries (read-only; never executed from the UI).
@@ -64,9 +65,14 @@ def create_app(
         dataset_loader=dataset_loader,
     )
     from .benchmarks import BenchmarkIndex
+    from .campaign import SETTINGS, Campaign, episode_details
     from .demos import DemoIndex
+    from .replay import read_jsonl, safe_run_dir
 
     benchmark_index = BenchmarkIndex(root, dataset_loader=dataset_loader)
+    campaign = Campaign(Path(campaign_dir or os.getenv("STUDIO_CAMPAIGN_DIR")
+                             or Path(__file__).resolve().parents[2] / "outputs/b9-final-icaps-campaign"),
+                        benchmark_index.dataset)
     demo_index = DemoIndex(root)
     tickets: dict[str, tuple[float, tuple[str, ...]]] = {}
     tickets_lock = threading.Lock()
@@ -228,9 +234,7 @@ def create_app(
 
     @app.get("/api/datasets/{dataset}/preview", dependencies=[Depends(authorize)])
     def dataset_preview(dataset: str, row: int = Query(0, ge=0), index: str | None = None):
-        from evaluation_kit.dataset.parsec import public_preview
-
-        from evaluation_kit.dataset.parsec import benchmark
+        from evaluation_kit.dataset.parsec import benchmark, public_preview
 
         try:
             benchmark(dataset)
@@ -309,6 +313,49 @@ def create_app(
     @app.get("/api/runs", dependencies=[Depends(authorize)])
     async def runs():
         return {"runs": list_runs(root)}
+
+    @app.get("/api/campaign", dependencies=[Depends(authorize)])
+    def campaign_populations():
+        return {"populations": campaign.populations()}
+
+    @app.get("/api/campaign/{population}/records", dependencies=[Depends(authorize)])
+    def campaign_catalog(
+        population: str, dataset: str = "", method: str = "", search: str = Query("", max_length=160),
+        featured: bool = False, offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100),
+    ):
+        if population not in SETTINGS:
+            raise HTTPException(404, "Unknown campaign population")
+        return campaign.catalog(population, dataset=dataset, method=method, search=search,
+                                featured=featured, offset=offset, limit=limit)
+
+    @app.get("/api/campaign/records/{record_id}", dependencies=[Depends(authorize)])
+    def campaign_record(
+        record_id: str, request: Request,
+        x_studio_evaluator_token: Annotated[str | None, Header()] = None,
+    ):
+        try:
+            return campaign.detail(record_id, is_evaluator(x_studio_evaluator_token, request))
+        except KeyError as exc:
+            raise HTTPException(404, "Campaign record not found") from exc
+        except (OSError, TypeError, ValueError, IndexError) as exc:
+            raise HTTPException(422, "Campaign record could not be read") from exc
+
+    @app.get("/api/campaign/records/{record_id}/assets/{asset_id}", dependencies=[Depends(authorize)])
+    def campaign_asset(record_id: str, asset_id: str):
+        try:
+            source, media = campaign.asset(record_id, asset_id)
+        except (OSError, KeyError, TypeError, ValueError, IndexError) as exc:
+            raise HTTPException(404, "Campaign image unavailable") from exc
+        return (FileResponse(source, media_type=media) if isinstance(source, Path)
+                else Response(source, media_type=media))
+
+    @app.get("/api/runs/{run_id}/bicas-episodes", dependencies=[Depends(authorize)])
+    def bicas_episodes(run_id: str):
+        try:
+            run = safe_run_dir(root, run_id)
+        except KeyError as exc:
+            raise HTTPException(404, "Run not found") from exc
+        return {"episodes": episode_details(read_jsonl(run / "verified_episodes.jsonl"))}
 
     @app.get("/api/runs/{run_id}/snapshot", dependencies=[Depends(authorize)])
     async def snapshot(run_id: str):
@@ -496,6 +543,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Recorded PARSEC-VL benchmark results for the comparison view (default: outputs/parsec_vl).",
     )
     parser.add_argument(
+        "--campaign-dir", default=os.getenv("STUDIO_CAMPAIGN_DIR"),
+        help="Read-only BICAS-VL evidence root (default: outputs/b9-final-icaps-campaign).",
+    )
+    parser.add_argument(
         "--multi-agent-config",
         default=os.getenv("STUDIO_MULTI_AGENT_CONFIG", "configs/multi_agent.yaml"),
         help="Configuration drawn as the configured architecture when no run is selected.",
@@ -564,6 +615,7 @@ def main(argv: list[str] | None = None) -> int:
         evaluator_token=evaluator,
         reference_dir=args.reference_dir,
         experiments_dir=args.experiments_dir,
+        campaign_dir=args.campaign_dir,
     )
     server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="warning"))
     session = lifecycle.Session(
@@ -573,7 +625,7 @@ def main(argv: list[str] | None = None) -> int:
         pid=os.getpid(),
         instance_id=instance,
         api_version=lifecycle.API_VERSION,
-        started_at=datetime.now(timezone.utc).isoformat(),
+        started_at=datetime.now(UTC).isoformat(),
         evaluator_token=evaluator or "",
     )
 

@@ -34,9 +34,10 @@ from typing import Any
 TEXT_BROWSERS = frozenset({"www-browser", "lynx", "links", "links2", "elinks", "w3m", "browsh"})
 
 APPLICATION = "OpenVLHarness Investigation Studio"
-API_VERSION = "studio.api.v4"
+API_VERSION = "studio.api.v6"
 UI_COMPATIBILITY = "studio.ui.v3"
 FEATURES = (
+    "bicas_campaign",
     "topology",
     "configured_architecture",
     "stream",
